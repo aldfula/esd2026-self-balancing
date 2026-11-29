@@ -1,0 +1,91 @@
+{
+  "status": "void",
+  "started_at": "2026-11-29T19:06:54.144089+00:00",
+  "bus": 1,
+  "address": 104,
+  "gyro_bias_config_path": "config/imu_gyro_bias.json",
+  "schema": "mpu6050-sensor-v2",
+  "reason": "OSError: [Errno 121] Remote I/O error",
+  "rate_hz": 30.0,
+  "seconds": 30.0,
+  "target_samples": 900,
+  "samples": 0,
+  "i2c_err": 0,
+  "sensor_rate_hz": 100.0,
+  "axis_frame": "sensor_uncalibrated",
+  "motor_interface": "none",
+  "vbat": 10.87,
+  "vbat_source": "manual_pre_run",
+  "gyro_bias": {
+    "applied": true,
+    "config": {
+      "schema": "mpu6050-gyro-bias-v1",
+      "axis_frame": "sensor",
+      "units": "deg/s",
+      "operation": "g_corrected = g - b",
+      "bias_dps": {
+        "x": -1.48704,
+        "y": 1.471874,
+        "z": -2.600636
+      },
+      "evidence": {
+        "source_log": "logs/imu-replacement-static-scout-2026-11-24.csv",
+        "validation_record": "logs/experiments/2026-11-24-imu-gyro-bias-confirmation-resume.md",
+        "adoption_commit": "d509491d44742c9c2242348784b1f9282e86ee07",
+        "scope": "Replacement MPU6050, stationary sensor axes, observed 24.03-24.13 deg C; body axes and upright offset unmeasured."
+      }
+    }
+  },
+  "writer_diagnostics": {
+    "clock": "monotonic_seconds_since_writer_creation",
+    "queue_capacity": 128,
+    "queue_high_water_observed": 0,
+    "history_limit": 128,
+    "recent_enqueues": [],
+    "first_fault": null,
+    "writer_error": null,
+    "operation_timings": {
+      "header": {
+        "count": 1,
+        "last_wall_s": 0.00021540900002037233,
+        "max_wall_s": 0.00021540900002037233,
+        "last_thread_cpu_s": 0.00020505199999999995,
+        "max_thread_cpu_s": 0.00020505199999999995,
+        "last_tick": null,
+        "max_wall_tick": null
+      },
+      "row": {
+        "count": 0,
+        "last_wall_s": 0.0,
+        "max_wall_s": 0.0,
+        "last_thread_cpu_s": 0.0,
+        "max_thread_cpu_s": 0.0,
+        "last_tick": null,
+        "max_wall_tick": null
+      },
+      "flush": {
+        "count": 1,
+        "last_wall_s": 0.00017431699984626903,
+        "max_wall_s": 0.00017431699984626903,
+        "last_thread_cpu_s": 0.000171094,
+        "max_thread_cpu_s": 0.000171094,
+        "last_tick": null,
+        "max_wall_tick": null
+      }
+    },
+    "final": {
+      "event": "closed",
+      "tick": null,
+      "t_s": 0.005146113999899171,
+      "queue_size_approx": 0,
+      "rows_completed": 0,
+      "last_row_write_wall_s": 0.0,
+      "worker": {
+        "operation": "done",
+        "tick": null,
+        "started_s": 0.004935445000000982,
+        "elapsed_s": 0.0002106689998981892
+      }
+    }
+  }
+}

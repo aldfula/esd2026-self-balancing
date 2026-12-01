@@ -22,8 +22,10 @@ def validate_gyro_bias(config):
     expected = {"schema", "axis_frame", "units", "operation", "bias_dps", "evidence"}
     if not isinstance(config, dict) or set(config) != expected:
         raise ValueError("invalid gyro bias configuration fields")
-    for name, value in (("schema", "mpu6050-gyro-bias-v1"),
-                        ("axis_frame", "sensor"), ("units", "deg/s"),
+    schema = config["schema"]
+    if schema not in ("mpu6050-gyro-bias-v1", "mpu6050-gyro-bias-candidate-v1"):
+        raise ValueError("invalid gyro bias schema")
+    for name, value in (("axis_frame", "sensor"), ("units", "deg/s"),
                         ("operation", "g_corrected = g - b")):
         if config[name] != value:
             raise ValueError(f"invalid gyro bias {name}")
@@ -34,14 +36,26 @@ def validate_gyro_bias(config):
         if type(value) not in (int, float) or abs(value) > 250 or not math.isfinite(value):
             raise ValueError("gyro bias must be finite numeric deg/s within sensor range")
     evidence = config["evidence"]
-    if not isinstance(evidence, dict) or set(evidence) != {
-            "source_log", "validation_record", "adoption_commit", "scope"}:
+    candidate = schema == "mpu6050-gyro-bias-candidate-v1"
+    evidence_fields = ({"source_logs", "estimation_record", "proposal_commit", "method", "scope"}
+                       if candidate else
+                       {"source_log", "validation_record", "adoption_commit", "scope"})
+    if not isinstance(evidence, dict) or set(evidence) != evidence_fields:
         raise ValueError("invalid gyro bias evidence fields")
-    if any(not isinstance(value, str) or not value.strip() for value in evidence.values()):
+    if candidate:
+        sources = evidence["source_logs"]
+        if (not isinstance(sources, list) or not sources or
+                any(not isinstance(path, str) or not path.strip() for path in sources) or
+                len(set(sources)) != len(sources)):
+            raise ValueError("candidate source_logs must contain distinct nonempty paths")
+    string_fields = evidence_fields - {"source_logs"}
+    if any(not isinstance(evidence[name], str) or not evidence[name].strip()
+           for name in string_fields):
         raise ValueError("gyro bias evidence must contain nonempty strings")
-    sha = evidence["adoption_commit"]
+    commit_field = "proposal_commit" if candidate else "adoption_commit"
+    sha = evidence[commit_field]
     if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
-        raise ValueError("gyro bias adoption_commit must be a full commit SHA")
+        raise ValueError(f"gyro bias {commit_field} must be a full commit SHA")
     return deepcopy(config)
 
 

@@ -4,7 +4,8 @@ from contextlib import redirect_stdout
 from contextlib import nullcontext
 from copy import deepcopy
 import csv
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_EVEN
+from fractions import Fraction
 import errno
 import io
 import json
@@ -442,6 +443,115 @@ class IMUTests(unittest.TestCase):
         self.assertEqual(result["status"], "void")
         self.assertEqual(result["samples"], 1)
         self.assertIn("already present", result["reason"])
+
+    def test_candidate_estimation_provenance_and_full_range_against_decimal(self):
+        path = ROOT / "config/imu_gyro_bias_candidate_2026-12-01.json"
+        config = load_gyro_bias(path)
+        self.assertEqual(config["schema"], "mpu6050-gyro-bias-candidate-v1")
+        evidence = config["evidence"]
+        self.assertNotIn("adoption_commit", evidence)
+        self.assertEqual(evidence["proposal_commit"],
+                         "0417de446b171cb0ccf535fa42b66df01890da33")
+        self.assertTrue((ROOT / evidence["estimation_record"]).is_file())
+        self.assertIn("UNADOPTED", evidence["scope"])
+        self.assertEqual(evidence["source_logs"], [
+            f"logs/imu-upright-static-2026-11-30-{run}.csv"
+            for run in ("r02", "r03", "r04")])
+        means = []
+        for source in evidence["source_logs"]:
+            with (ROOT / source).open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 900)
+            means.append({axis: Fraction(sum(int(row[f"g{axis}_raw"]) for row in rows),
+                                        131 * len(rows)) for axis in "xyz"})
+        expected_bias = {}
+        for axis in "xyz":
+            exact = sum((mean[axis] for mean in means), Fraction()) / len(means)
+            expected_bias[axis] = (Decimal(exact.numerator) / Decimal(exact.denominator)
+                                  ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_EVEN)
+            self.assertEqual(Decimal(str(config["bias_dps"][axis])), expected_bias[axis])
+        for value in range(-32768, 32768):
+            sample = convert_sample(struct.pack(">7h", *([value] * 7)))
+            corrected = apply_gyro_bias(sample, config)
+            self.assertEqual(sample, {key: corrected[key] for key in sample})
+            for axis, field in zip("xyz", CORRECTED_FIELDS):
+                expected = Decimal(value) / Decimal(131) - expected_bias[axis]
+                self.assertLessEqual(abs(Decimal(str(corrected[field])) - expected),
+                                     Decimal("1e-12"))
+
+    def test_invalid_candidate_provenance_rejected_before_i2c_or_output(self):
+        from tools import collect_imu
+        config = load_gyro_bias(ROOT / "config/imu_gyro_bias_candidate_2026-12-01.json")
+        malformed = [dict(config, schema="mpu6050-gyro-bias-v1")]
+        for name, value in (("source_logs", []), ("source_logs", "one.csv"),
+                            ("source_logs", ["one.csv", "one.csv"]),
+                            ("source_logs", [None]), ("source_logs", [" "]),
+                            ("proposal_commit", "bad"), ("proposal_commit", True),
+                            ("estimation_record", ""), ("method", ""), ("scope", "")):
+            malformed.append(dict(config, evidence=dict(config["evidence"], **{name: value})))
+        malformed.append(dict(config, evidence=dict(config["evidence"], adoption_commit="0" * 40)))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.json"
+            output = Path(directory) / "unused.csv"
+            for bad in malformed:
+                with self.subTest(evidence=bad["evidence"]):
+                    with self.assertRaises(ValueError):
+                        validate_gyro_bias(bad)
+                    path.write_text(json.dumps(bad))
+                    with patch.object(sys, "argv", ["collect_imu", "--output", str(output),
+                                                    "--gyro-bias", str(path)]), \
+                            patch.dict(sys.modules, {"smbus2": SimpleNamespace(
+                                SMBus=lambda n: self.fail("invalid candidate touched I2C"))}), \
+                            patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                        collect_imu.main()
+                    self.assertEqual(stopped.exception.code, 2)
+                    self.assertFalse(output.exists())
+                    self.assertFalse(Path(str(output) + ".json").exists())
+
+    def test_candidate_cli_snapshot_and_checker_positive_controls(self):
+        from tools import collect_imu
+        config_path = ROOT / "config/imu_gyro_bias_candidate_2026-12-01.json"
+        config = load_gyro_bias(config_path)
+        clock = Clock()
+        bus = Bus(clock)
+        baseline, baseline_rows, _, _ = self.acquire(seconds=1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate.csv"
+            def virtual_collect(*args, **kwargs):
+                return collect(*args, clock=clock, sleep=clock.sleep, **kwargs)
+            with patch.dict(sys.modules, {"smbus2": SimpleNamespace(SMBus=lambda n: nullcontext(bus))}), \
+                    patch.object(sys, "argv", ["collect_imu", "--output", str(path),
+                                              "--seconds", "1", "--gyro-bias", str(config_path)]), \
+                    patch.object(collect_imu, "collect", side_effect=virtual_collect), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(collect_imu.main(), 0)
+            text = path.read_text()
+            rows = list(csv.DictReader(io.StringIO(text)))
+            record = json.loads(Path(str(path) + ".json").read_text())
+            self.assertEqual((bus.samples, len(rows), record["samples"]), (30, 30, 30))
+            self.assertEqual(record["gyro_bias"]["config"], config)
+            self.assertEqual(record["gyro_bias_config_path"], str(config_path))
+            self.assertEqual(record["schema"], "mpu6050-sensor-v2")
+            self.assertEqual(baseline["schema"], "mpu6050-sensor-v1")
+            for before, after in zip(baseline_rows, rows):
+                self.assertEqual(before, {key: after[key] for key in before})
+            checked = subprocess.run([sys.executable, "-B", "tools/check_log.py", str(path),
+                                      "--rate", "30", "--imu"], cwd=ROOT,
+                                     capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        bad_record = deepcopy(record)
+        bad_record["gyro_bias"]["config"]["schema"] = "mpu6050-gyro-bias-v1"
+        self.assertEqual(self.checker(text, bad_record)[0], 1)
+        for factor in (1, -2):
+            changed = deepcopy(rows)
+            changed[0]["gx_corrected_dps"] = str(
+                float(changed[0]["gx_dps"]) + factor * config["bias_dps"]["x"])
+            self.assertEqual(self.checker(self.encode_rows(changed), record)[0], 1)
+        zero = apply_gyro_bias({f"g{axis}_dps": config["bias_dps"][axis]
+                                for axis in "xyz"}, config)
+        self.assertEqual([zero[name] for name in CORRECTED_FIELDS], [0, 0, 0])
+        with self.assertRaisesRegex(ValueError, "already present"):
+            apply_gyro_bias(zero, config)
 
     def test_invalid_bias_config_rejected_before_sensor_or_output(self):
         config = load_gyro_bias(ROOT / "config/imu_gyro_bias.json")

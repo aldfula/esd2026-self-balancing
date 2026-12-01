@@ -1,0 +1,22 @@
+{
+  "schema": "mpu6050-gyro-bias-candidate-v1",
+  "axis_frame": "sensor",
+  "units": "deg/s",
+  "operation": "g_corrected = g - b",
+  "bias_dps": {
+    "x": -1.211645,
+    "y": 1.445355,
+    "z": -2.215295
+  },
+  "evidence": {
+    "source_logs": [
+      "logs/imu-upright-static-2026-11-30-r02.csv",
+      "logs/imu-upright-static-2026-11-30-r03.csv",
+      "logs/imu-upright-static-2026-11-30-r04.csv"
+    ],
+    "estimation_record": "logs/experiments/2026-11-30-imu-upright-residual-repeat-diagnostic.md",
+    "proposal_commit": "0417de446b171cb0ccf535fa42b66df01890da33",
+    "method": "Equal-weight mean of three 900-sample run means, gyro raw / 131; rounded to six decimal places with ROUND_HALF_EVEN.",
+    "scope": "UNADOPTED candidate for the same replacement MPU6050, current raised structure and restrained upright stationary posture. Source runs are estimation data, not independent validation. Fresh scout and three independent confirmation runs are required before student adoption. Body axes and upright offset remain unmeasured."
+  }
+}

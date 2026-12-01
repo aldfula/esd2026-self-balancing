@@ -410,11 +410,19 @@ class IMUTests(unittest.TestCase):
 
     def test_adopted_config_and_full_range_correction_against_decimal(self):
         config = load_gyro_bias(ROOT / "config/imu_gyro_bias.json")
-        expected_bias = {"x": Decimal("-1.487040"), "y": Decimal("1.471874"),
-                         "z": Decimal("-2.600636")}
+        expected_bias = {"x": Decimal("-1.211645"), "y": Decimal("1.445355"),
+                         "z": Decimal("-2.215295")}
+        candidate = load_gyro_bias(ROOT / "config/imu_gyro_bias_candidate_2026-12-01.json")
+        self.assertEqual(config["schema"], "mpu6050-gyro-bias-v1")
         self.assertEqual(config["bias_dps"], {k: float(v) for k, v in expected_bias.items()})
+        self.assertEqual(config["bias_dps"], candidate["bias_dps"])
+        self.assertEqual(config["evidence"]["source_log"], candidate["evidence"]["source_logs"][0])
+        self.assertEqual(config["evidence"]["validation_record"],
+                         "logs/experiments/2026-12-02-imu-gyro-bias-candidate-validation-resume.md")
         self.assertEqual(config["evidence"]["adoption_commit"],
-                         "d509491d44742c9c2242348784b1f9282e86ee07")
+                         "9db3684599602782c1ddd4c9acc62fec9e283883")
+        self.assertIn("maintained power", config["evidence"]["scope"])
+        self.assertIn("Cold-start", config["evidence"]["scope"])
         for name in ("source_log", "validation_record"):
             self.assertTrue((ROOT / config["evidence"][name]).is_file())
         for value in range(-32768, 32768):
@@ -607,7 +615,7 @@ class IMUTests(unittest.TestCase):
         self.assertIs(result["gyro_bias"]["applied"], True)
         self.assertEqual(result["gyro_bias"]["config"], config)
         config["bias_dps"]["x"] = 0
-        self.assertEqual(result["gyro_bias"]["config"]["bias_dps"]["x"], -1.487040)
+        self.assertEqual(result["gyro_bias"]["config"]["bias_dps"]["x"], -1.211645)
         for before, after in zip(raw_rows, rows):
             self.assertEqual(before, {key: after[key] for key in before})
         self.assertEqual(self.checker(text, result)[0], 0)
@@ -676,8 +684,12 @@ class IMUTests(unittest.TestCase):
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
     def test_three_existing_runs_replay_against_independent_decimal(self):
-        config = load_gyro_bias(ROOT / "config/imu_gyro_bias.json")
+        config = load_gyro_bias(ROOT / "config/archive/imu_gyro_bias_2026-11-24.json")
         biases = [Decimal("-1.487040"), Decimal("1.471874"), Decimal("-2.600636")]
+        self.assertEqual([config["bias_dps"][axis] for axis in "xyz"],
+                         [float(value) for value in biases])
+        self.assertEqual(config["evidence"]["adoption_commit"],
+                         "d509491d44742c9c2242348784b1f9282e86ee07")
         fields_checked = 0
         for run in ("r03", "r04", "r05"):
             path = ROOT / f"logs/imu-bias-validation-2026-11-24-{run}.csv"
@@ -710,6 +722,51 @@ class IMUTests(unittest.TestCase):
                     fields_checked += 1
             with path.open() as source_stream:
                 self.assertEqual(list(csv.DictReader(source_stream)), source)
+        self.assertEqual(fields_checked, 45900)
+
+    def test_adopted_config_replays_new_confirmations_with_original_candidate_fields(self):
+        config = load_gyro_bias(ROOT / "config/imu_gyro_bias.json")
+        biases = [Decimal("-1.211645"), Decimal("1.445355"), Decimal("-2.215295")]
+        fields_checked = 0
+        for run in ("r02", "r03", "r04"):
+            path = ROOT / f"logs/imu-gyro-bias-candidate-resume-2026-12-02-{run}.csv"
+            original = path.read_text()
+            record_path = Path(str(path) + ".json")
+            record = json.loads(record_path.read_text())
+            self.assertEqual(self.checker(original, record)[0], 0)
+            self.assertEqual(record["gyro_bias"]["config"]["schema"],
+                             "mpu6050-gyro-bias-candidate-v1")
+            self.assertEqual(record["gyro_bias"]["config"]["bias_dps"], config["bias_dps"])
+            source = list(csv.DictReader(io.StringIO(original)))
+            clock = Clock()
+            class ReplayBus(Bus):
+                def read_i2c_block_data(self, address, register, length):
+                    self.clock.now += 0.001
+                    raw = [int(source[self.samples][name]) for name in RAW_FIELDS]
+                    self.samples += 1
+                    return list(struct.pack(">7h", *raw))
+            bus = ReplayBus(clock)
+            stream = io.StringIO()
+            result = collect(MPU6050(bus), stream, 30, record["vbat"], clock=clock,
+                             sleep=clock.sleep, gyro_bias=config)
+            self.assertEqual((result["status"], bus.samples, result["samples"]),
+                             ("complete", 900, 900))
+            self.assertEqual(result["gyro_bias"]["config"], config)
+            self.assertEqual(self.checker(stream.getvalue(), result)[0], 0)
+            replay = list(csv.DictReader(io.StringIO(stream.getvalue())))
+            self.assertEqual(len(replay), len(source))
+            for before, after in zip(source, replay):
+                for name in RAW_FIELDS + UNIT_FIELDS:
+                    self.assertEqual(before[name], after[name])
+                    fields_checked += 1
+                for axis, bias, field in zip("xyz", biases, CORRECTED_FIELDS):
+                    expected = Decimal(before[f"g{axis}_raw"]) / Decimal(131) - bias
+                    self.assertLessEqual(abs(Decimal(after[field]) - expected), Decimal("1e-12"))
+                    self.assertEqual(before[field], after[field])
+                    fields_checked += 1
+            with path.open() as source_stream:
+                self.assertEqual(list(csv.DictReader(source_stream)), source)
+            self.assertEqual(json.loads(record_path.read_text()), record)
         self.assertEqual(fields_checked, 45900)
 
 

@@ -4,14 +4,14 @@
   "units": "deg/s",
   "operation": "g_corrected = g - b",
   "bias_dps": {
-    "x": -1.487040,
-    "y": 1.471874,
-    "z": -2.600636
+    "x": -1.211645,
+    "y": 1.445355,
+    "z": -2.215295
   },
   "evidence": {
-    "source_log": "logs/imu-replacement-static-scout-2026-11-24.csv",
-    "validation_record": "logs/experiments/2026-11-24-imu-gyro-bias-confirmation-resume.md",
-    "adoption_commit": "d509491d44742c9c2242348784b1f9282e86ee07",
-    "scope": "Replacement MPU6050, stationary sensor axes, observed 24.03-24.13 deg C; body axes and upright offset unmeasured."
+    "source_log": "logs/imu-upright-static-2026-11-30-r02.csv",
+    "validation_record": "logs/experiments/2026-12-02-imu-gyro-bias-candidate-validation-resume.md",
+    "adoption_commit": "9db3684599602782c1ddd4c9acc62fec9e283883",
+    "scope": "Adopted for the same replacement MPU6050, unchanged mounting, raised structure and restrained upright stationary posture under maintained power; validation pre-run pack voltage 11.03-11.06 V. source_log is the first estimation run; all three 2026-11-30 upright r02/r03/r04 source paths and the estimation method are preserved in config/imu_gyro_bias_candidate_2026-12-01.json. Cold-start behavior, other conditions, body axes and upright offset remain unvalidated."
   }
 }

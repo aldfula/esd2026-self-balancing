@@ -47,7 +47,8 @@ def check_imu(path, rows, rate):
     """Validate acquisition completion as well as the CSV's timing subset."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from src.sensing.imu_calib import (RAW_FIELDS, UNIT_FIELDS, CORRECTED_FIELDS,
-                                       convert_sample, apply_gyro_bias, validate_gyro_bias)
+                                       convert_sample, apply_gyro_bias, validate_gyro_bias,
+                                       apply_body_pitch, validate_body_pitch)
     from src.sensing.mpu6050 import REGISTERS, SAMPLE_RATE_HZ
 
     problems = []
@@ -62,23 +63,36 @@ def check_imu(path, rows, rate):
         target = math.ceil(seconds * rate)
         schema = record.get("schema")
         bias = None
-        if schema == "mpu6050-sensor-v2":
+        body = None
+        if schema in ("mpu6050-sensor-v2", "mpu6050-sensor-v3"):
             calibration = record["gyro_bias"]
             if (not isinstance(calibration, dict) or
                     set(calibration) != {"applied", "config"} or
                     calibration["applied"] is not True):
                 raise ValueError("v2 requires an explicitly applied gyro bias")
             bias = validate_gyro_bias(calibration["config"])
+            if schema == "mpu6050-sensor-v3":
+                preview = record["body_pitch"]
+                if (not isinstance(preview, dict) or
+                        set(preview) != {"applied", "control_ready", "config"} or
+                        preview["applied"] is not True or preview["control_ready"] is not False):
+                    raise ValueError("v3 requires a non-control-ready body pitch preview")
+                body = validate_body_pitch(preview["config"])
+                if body["gyro_bias_dps"] != bias["bias_dps"]:
+                    raise ValueError("body pitch and gyro bias mismatch")
         elif schema == "mpu6050-sensor-v1":
             if "gyro_bias" in record or "gyro_bias_config_path" in record:
                 raise ValueError("v1 cannot contain gyro bias metadata")
         else:
             raise ValueError("unsupported IMU schema")
+        if body is None and ("body_pitch" in record or "body_pitch_config_path" in record):
+            raise ValueError("legacy schema cannot contain body pitch metadata")
         checks = {
             "status": "complete", "reason": "",
             "rate_hz": rate, "sensor_rate_hz": 100.0, "i2c_err": 0,
             "target_samples": target, "samples": len(rows),
-            "axis_frame": "sensor_uncalibrated", "motor_interface": "none",
+            "axis_frame": "body_pitch_preview" if body is not None else "sensor_uncalibrated",
+            "motor_interface": "none",
         }
         if rate != SAMPLE_RATE_HZ or len(rows) != target:
             problems.append("IMU rate or full-run sample count mismatch")
@@ -116,6 +130,11 @@ def check_imu(path, rows, rate):
                 checked_fields += CORRECTED_FIELDS
             elif any(name in row for name in CORRECTED_FIELDS):
                 raise ValueError("v1 cannot contain corrected gyro columns")
+            if body is not None:
+                if len(row) != 30:
+                    raise ValueError("body pitch requires exactly thirty distinct columns")
+                expected_sample = apply_body_pitch(expected_sample, body)
+                checked_fields += ("theta_deg", "gyro_dps")
             for name in checked_fields:
                 actual = float(row[name])
                 if not math.isfinite(actual) or not math.isclose(
@@ -129,7 +148,10 @@ def check_imu(path, rows, rate):
                 raise ValueError("sample outside requested time window")
             if index == 0 and t >= 1.5 / rate:
                 raise ValueError("first sample arrived late")
-            for name in ("theta_deg", "gyro_dps", "wheel_l", "wheel_r", "u_l", "u_r"):
+            empty_fields = ("wheel_l", "wheel_r", "u_l", "u_r")
+            if body is None:
+                empty_fields += ("theta_deg", "gyro_dps")
+            for name in empty_fields:
                 if row[name] != "":
                     raise ValueError(f"unmeasured body/motor field must be empty: {name}")
             if (vbat is None and row["vbat"] != "") or (

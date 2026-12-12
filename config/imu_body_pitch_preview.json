@@ -1,0 +1,35 @@
+{
+  "schema": "mpu6050-body-pitch-preview-v1",
+  "angle_units": "deg",
+  "rate_units": "deg/s",
+  "positive_direction": "forward",
+  "angle_source": "accelerometer_unfiltered",
+  "intended_use": "motor_disconnected_preview_only",
+  "up_reference_sensor": {
+    "x": 0.1344791428144995,
+    "y": -0.03692251756373577,
+    "z": 0.9902283008703765
+  },
+  "pitch_axis_sensor": {
+    "x": 0.011744841404850784,
+    "y": 0.9992947647517172,
+    "z": 0.0356655553746903
+  },
+  "gyro_bias_dps": {
+    "x": -1.211645,
+    "y": 1.445355,
+    "z": -2.215295
+  },
+  "evidence": {
+    "source_logs": [
+      "logs/imu-body-reference-2026-12-12-upright.csv",
+      "logs/imu-body-reference-2026-12-12-forward.csv",
+      "logs/imu-body-reference-2026-12-12-backward.csv"
+    ],
+    "motion_log": "logs/imu-body-forward-motion-2026-12-12-r01.csv",
+    "measurement_commit": "f310adb0697d5dba6d7fa7a7b81d069347003de3",
+    "motion_commit": "8a998395beb6e37e6977cb0b2d4828aaa0f12981",
+    "zero_reference": "Student eyeballed the body upright relative to the wheel/motor axle and designated sensor +X as forward. This is a provisional user reference, not precision vertical or a measured balance point.",
+    "scope": "Same MPU6050 and mounting as the three stationary reference poses and manual forward/return trial. Unit up vector comes from the upright mean acceleration; the pitch axis is the normalized sum of normalized forward-cross-upright and upright-cross-backward axes. Forward-positive sign was checked in one manual motion scout. Student approved this provisional zero and axis for motor-disconnected preview. No accelerometer scale/offset calibration, filtering, control-ready estimate, precise absolute angle, or balancing performance has been validated."
+  }
+}

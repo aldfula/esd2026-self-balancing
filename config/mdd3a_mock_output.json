@@ -1,0 +1,12 @@
+{
+  "schema": "mdd3a-mock-output-v1",
+  "mode": "mock_only",
+  "pin_numbering": "BCM",
+  "channels": {
+    "m1": {"a_bcm": 27, "b_bcm": 17, "student_label": "left_from_front"},
+    "m2": {"a_bcm": 24, "b_bcm": 23, "student_label": "right_from_front"}
+  },
+  "control_ready": false,
+  "robot_forward_verified": false,
+  "battery_cutoff_verified": false
+}

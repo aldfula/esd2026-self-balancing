@@ -27,6 +27,7 @@ from tools.collect_imu import CSVWriter, FIELDS as SENSOR_FIELDS
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_S = 1.0
 POST_S = 1.0
+PREPARATION_SECONDS = 10
 FIELDS = SENSOR_FIELDS + CORRECTED_FIELDS + (
     "phase", "command_t", "wave_end_bound_s", "compute_s")
 
@@ -56,12 +57,15 @@ def validate_setup(bias, body, config):
 
 def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
               confirm, clock=time.monotonic, sleep=time.sleep, metadata=None,
-              power_sequence="isolated_setup", cold_boot_no_motion_reported=False):
+              power_sequence="isolated_setup", cold_boot_no_motion_reported=False,
+              single_start_confirmed=False, countdown_notify=print):
     """Dependency-injected acquisition; tests supply FakePi and fake I2C only."""
     bias, body, caps = validate_setup(bias, body, config)
     if power_sequence not in ("isolated_setup", "cold_boot_connected"):
         raise ValueError("unknown power sequence")
     cold_boot = power_sequence == "cold_boot_connected"
+    if type(single_start_confirmed) is not bool or (single_start_confirmed and not cold_boot):
+        raise ValueError("single-start authorization requires the cold-boot sequence")
     if ((cold_boot and cold_boot_no_motion_reported is not True) or
             (not cold_boot and cold_boot_no_motion_reported is not False)):
         raise ValueError("explicit cold-boot stationary observation is required")
@@ -85,6 +89,11 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
         record.update(schema="m1-single-scout-v2", power_sequence=power_sequence,
             cold_boot_no_motion_reported=True, boot_observation_source="student_report",
             boot_gpio_waveform_measured=False, pre_program_output_limit_verified=False)
+    if single_start_confirmed:
+        record.update(schema="m1-single-scout-v3", student_arm_confirmed=True,
+            start_authorization_kind="student_single_confirmation_before_preparation",
+            preparation_seconds=PREPARATION_SECONDS, preparation_completed=False,
+            preparation_elapsed_s=None)
     writer = CSVWriter(stream, diagnostics=True, fields=FIELDS)
     driver = None
     times = []
@@ -96,16 +105,36 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
             driver = driver_factory()
             record["driver_start"] = driver.snapshot()
         record["registers_start"] = sensor.configure(sleep=sleep)
+        if single_start_confirmed:
+            preparation_start = clock()
+            try:
+                for remaining in range(PREPARATION_SECONDS, 0, -1):
+                    countdown_notify(remaining)
+                    sleep(1.0)
+            finally:
+                elapsed = finite_number(clock()-preparation_start, "preparation duration")
+                record["preparation_elapsed_s"] = elapsed
+            if elapsed < PREPARATION_SECONDS:
+                raise ValueError("preparation interval was not completed")
+            record["preparation_completed"] = True
         # The legacy isolated setup validates the IMU before touching GPIO.
         before = clock()
         probe = apply_body_pitch(apply_gyro_bias(sensor.read(), bias), body)
-        if clock()-before >= command_deadline_s() or abs(probe["theta_deg"]) > caps["MOTOR_TEST_START_TILT_DEG"]:
-            raise ValueError("initial sensor/starting angle gate rejected setup")
+        probe_elapsed = clock()-before
+        angle_ok = abs(probe["theta_deg"]) <= caps["MOTOR_TEST_START_TILT_DEG"]
+        timing_ok = 0 <= probe_elapsed < command_deadline_s()
+        record["initial_probe"] = dict(sample=deepcopy(probe), read_convert_s=probe_elapsed,
+            angle_gate="PASS" if angle_ok else "FAIL", timing_gate="PASS" if timing_ok else "FAIL")
+        if not angle_ok or not timing_ok:
+            failed = ", ".join(name for name, ok in (("starting angle", angle_ok),
+                                                      ("read/correction time", timing_ok)) if not ok)
+            raise ValueError(f"initial gate rejected ({failed}): theta_deg={probe['theta_deg']:.6f}, "
+                             f"read_convert_ms={1000*probe_elapsed:.6f}")
         if not cold_boot:
             driver = driver_factory()
             record["prepared_under_isolation"] = True
             record["driver_start"] = driver.snapshot()
-        if confirm() is not True:
+        if not single_start_confirmed and confirm() is not True:
             raise ValueError("student declined the single M1-positive arm")
         record["student_arm_confirmed"] = True
         start = clock()
@@ -209,14 +238,17 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
     return record
 
 
-def confirm_cold_boot(input_fn=input, print_fn=print):
-    """Human observation gate, never a measurement of the pre-program GPIO."""
+def confirm_single_start(input_fn=input, print_fn=print):
+    """One explicit authorization before preparation; never an inferred input."""
     print_fn("All wiring must have been completed with ALL power off. Wheels clear, "
              "body fixed, fuse/battery protection and reachable power cutoff required. "
              "If either motor moved during boot, cut power and stop; do not continue.")
     print_fn("Keep wiring unchanged while powered. Report boot-to-now stationary observation; "
              "this program cannot guarantee or measure GPIO before it starts.")
-    return input_fn("Confirm power-off wiring and no motion since boot; type COLD_BOOT_STILL: ") == "COLD_BOOT_STILL"
+    print_fn("Authorize ONE M1 electrical +10% scout, <=0.3s. After this confirmation you get "
+             "10 seconds to hold the body upright, wheels clear. There is no further typing. "
+             "Sensor/angle/timing gates must pass before any nonzero command.")
+    return input_fn("Confirm setup, boot observation and this single run; type START_M1_ONCE: ") == "START_M1_ONCE"
 
 
 def main():
@@ -244,13 +276,9 @@ def main():
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     print("Require exclusive daemon use and no other motor program.")
-    if not confirm_cold_boot():
+    if not confirm_single_start():
         print("CANCELLED: no devices opened")
         return 1
-    def confirm():
-        print("Inputs requested Low and driver disarmed. Keep existing wiring unchanged. "
-              "Only M1 electrical +10%, <=0.3s. Cut power on unexpected motion.")
-        return input("Ready beside cutoff; type M1_PLUS_ONCE: ") == "M1_PLUS_ONCE"
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
         from smbus2 import SMBus
@@ -264,9 +292,11 @@ def main():
             try:
                 with SMBus(1) as bus:
                     run_trial(MPU6050(bus), stream, bias=bias, body=body, config=config,
-                        vbat=args.vbat, confirm=confirm, metadata=record,
+                        vbat=args.vbat, confirm=None, metadata=record,
                         driver_factory=lambda: MDD3AGPIO(config, student_present=True),
-                        power_sequence="cold_boot_connected", cold_boot_no_motion_reported=True)
+                        power_sequence="cold_boot_connected", cold_boot_no_motion_reported=True,
+                        single_start_confirmed=True,
+                        countdown_notify=lambda remaining: print(f"READY_IN: {remaining}", flush=True))
             except Exception as exc:
                 record.update(status="void", reason=f"{type(exc).__name__}: {exc}")
             meta.seek(0); json.dump(record, meta, indent=2, allow_nan=False)
@@ -276,6 +306,12 @@ def main():
         return 1
     print(f"{record['status'].upper()}: {args.output} samples={record.get('samples', 0)} "
           "PHYSICAL_MOTION_AND_STOP_PENDING_STUDENT")
+    if "initial_probe" in record:
+        probe = record["initial_probe"]
+        print(f"INITIAL_THETA_DEG: {probe['sample']['theta_deg']:.6f} "
+              f"ANGLE_GATE: {probe['angle_gate']} "
+              f"READ_CONVERT_MS: {1000*probe['read_convert_s']:.6f} "
+              f"TIMING_GATE: {probe['timing_gate']}")
     print("Keep wheels clear and wiring unchanged. Before changing wiring, shut down Pi and "
           "cut all power. Cut power immediately on unexpected motion. Report actual "
           "wheel/direction/stop; do not increase or repeat automatically.")

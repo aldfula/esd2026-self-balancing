@@ -29,7 +29,7 @@ def unique(pairs):
 
 def validate_rows(rows, record):
     schema = record.get("schema") if isinstance(record, dict) else None
-    if schema not in ("m1-single-scout-v1", "m1-single-scout-v2"):
+    if schema not in ("m1-single-scout-v1", "m1-single-scout-v2", "m1-single-scout-v3"):
         raise ValueError("unknown scout schema")
     expected = dict(schema=schema, status="complete", reason="",
         rate_hz=SAMPLE_RATE_HZ, sensor_rate_hz=100.0, i2c_err=0,
@@ -43,6 +43,10 @@ def validate_rows(rows, record):
         raise ValueError("missing supervised setup or stop acknowledgement")
     boot_fields = {"power_sequence", "cold_boot_no_motion_reported", "boot_observation_source",
                    "boot_gpio_waveform_measured", "pre_program_output_limit_verified"}
+    preparation_fields = {"start_authorization_kind", "preparation_seconds",
+                          "preparation_completed", "preparation_elapsed_s"}
+    if schema != "m1-single-scout-v3" and preparation_fields.intersection(record):
+        raise ValueError("legacy record cannot contain single-start preparation metadata")
     if schema == "m1-single-scout-v1":
         if record.get("prepared_under_isolation") is not True or boot_fields.intersection(record):
             raise ValueError("legacy isolated-setup contract mismatch")
@@ -53,6 +57,11 @@ def validate_rows(rows, record):
           record.get("boot_gpio_waveform_measured") is not False or
           record.get("pre_program_output_limit_verified") is not False):
         raise ValueError("cold-boot observation/measurement contract mismatch")
+    if schema == "m1-single-scout-v3":
+        if (record.get("start_authorization_kind") != "student_single_confirmation_before_preparation" or
+                record.get("preparation_seconds") != 10 or record.get("preparation_completed") is not True or
+                finite_number(record.get("preparation_elapsed_s"), "preparation duration") < 10):
+            raise ValueError("single-start preparation contract mismatch")
     bias, body, _ = validate_setup(record["gyro_bias"], record["body_pitch"], record["wiring"])
     caps = record["limits"]
     expected_caps = dict(MOTOR_MAX_DUTY=0.10, MOTOR_TEST_DUTY=0.10,
@@ -83,6 +92,23 @@ def validate_rows(rows, record):
         if not math.isclose(finite_number(float(actual), label), expected, rel_tol=0, abs_tol=1e-12):
             raise ValueError("numeric field mismatch: " + label)
         compared += 1
+    if schema == "m1-single-scout-v3":
+        probe = record["initial_probe"]
+        if (set(probe) != {"sample", "read_convert_s", "angle_gate", "timing_gate"} or
+                probe["angle_gate"] != "PASS" or probe["timing_gate"] != "PASS" or
+                not 0 <= finite_number(probe["read_convert_s"], "probe duration") < .05):
+            raise ValueError("invalid initial probe gate")
+        sample = probe["sample"]
+        if set(sample) != set((*RAW_FIELDS, *UNIT_FIELDS, *CORRECTED_FIELDS, "theta_deg", "gyro_dps")):
+            raise ValueError("initial probe sample fields mismatch")
+        raw = [sample[k] for k in RAW_FIELDS]
+        if any(type(v) is not int or not -32768 <= v <= 32767 for v in raw):
+            raise ValueError("invalid initial probe raw sample")
+        expected_probe = apply_body_pitch(apply_gyro_bias(convert_sample(struct.pack(">7h", *raw)), bias), body)
+        for field in (*UNIT_FIELDS, *CORRECTED_FIELDS, "theta_deg", "gyro_dps"):
+            equal(sample[field], expected_probe[field], "initial " + field)
+        if abs(expected_probe["theta_deg"]) > 5:
+            raise ValueError("initial starting angle exceeds limit")
     times, sends, ends = [], [], []
     seen_drive = False
     seen_post = False

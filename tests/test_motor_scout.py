@@ -81,10 +81,12 @@ class ScoutTests(unittest.TestCase):
 
     def acquire_with_power(self, *, fault=None, angle=0, confirm=True, pi_failure=None,
                            queue_fail=False, power_sequence="isolated_setup",
-                           cold_boot_no_motion_reported=False, trace=None):
+                           cold_boot_no_motion_reported=False, trace=None,
+                           single_start_confirmed=False, notify=None, fault_tick=34,
+                           confirm_callback=None, advance_preparation=True):
         clock = Clock()
         pi = FakePi(clock)
-        sensor = Sensor(pi, self.body, fault=fault, angle=angle)
+        sensor = Sensor(pi, self.body, fault=fault, angle=angle, fault_tick=fault_tick)
         stream = io.StringIO(newline="")
         made = []
         original_configure = sensor.configure
@@ -104,8 +106,12 @@ class ScoutTests(unittest.TestCase):
                 pi.failures.update(pi_failure)
             return driver
         def sleep(delay):
-            pi.advance_us(round(delay*1e6))
+            if advance_preparation or delay != 1.0:
+                pi.advance_us(round(delay*1e6))
             time.sleep(0)
+        def countdown(remaining):
+            if notify is not None:
+                notify(remaining, pi, sensor, clock)
         original = scout.CSVWriter.put
         def put(writer, row):
             if queue_fail and row["tick"] == 34:
@@ -114,9 +120,11 @@ class ScoutTests(unittest.TestCase):
         with patch.object(scout.CSVWriter, "put", put):
             record = scout.run_trial(sensor, stream, bias=self.bias, body=self.body,
                 config=self.config, vbat=11.4, driver_factory=factory,
-                confirm=lambda: confirm, clock=clock, sleep=sleep,
+                confirm=confirm_callback if confirm_callback is not None else lambda: confirm,
+                clock=clock, sleep=sleep,
                 power_sequence=power_sequence,
-                cold_boot_no_motion_reported=cold_boot_no_motion_reported)
+                cold_boot_no_motion_reported=cold_boot_no_motion_reported,
+                single_start_confirmed=single_start_confirmed, countdown_notify=countdown)
         rows = list(csv.DictReader(io.StringIO(stream.getvalue())))
         return record, rows, pi, sensor, made, stream.getvalue()
 
@@ -327,24 +335,171 @@ class ScoutTests(unittest.TestCase):
         prompts, messages = [], []
         def answer(prompt):
             prompts.append(prompt)
-            return "COLD_BOOT_STILL"
-        self.assertTrue(scout.confirm_cold_boot(answer, messages.append))
+            return "START_M1_ONCE"
+        self.assertTrue(scout.confirm_single_start(answer, messages.append))
         self.assertIn("cannot guarantee", " ".join(messages))
         self.assertIn("wiring unchanged", " ".join(messages))
-        self.assertIn("no motion since boot", prompts[0])
-        self.assertFalse(scout.confirm_cold_boot(lambda _: "SETUP_ISOLATED", lambda _: None))
+        self.assertIn("ONE M1 electrical +10%", " ".join(messages))
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("single run", prompts[0])
+        self.assertFalse(scout.confirm_single_start(lambda _: "COLD_BOOT_STILL", lambda _: None))
 
     def test_cold_boot_cli_declined_setup_creates_no_log_or_device(self):
         from contextlib import redirect_stdout
         path = Path(self.temp.name)/"declined.csv"
         args = ["scout", "--output", str(path), "--vbat", "11.4",
                 "--student-present", "--cold-boot-connected"]
-        with patch.object(sys, "argv", args), patch.object(scout, "confirm_cold_boot", return_value=False), \
+        with patch.object(sys, "argv", args), patch.object(scout, "confirm_single_start", return_value=False), \
                 patch.object(scout, "MDD3AGPIO") as gpio, redirect_stdout(io.StringIO()):
             self.assertEqual(scout.main(), 1)
         gpio.assert_not_called()
         self.assertFalse(path.exists())
         self.assertFalse(Path(str(path)+".json").exists())
+
+    def single_acquire(self, **kwargs):
+        return self.cold_acquire(single_start_confirmed=True, **kwargs)
+
+    def test_single_start_checker_positive_controls_reject_missing_preparation_or_forged_probe(self):
+        record, rows, _, _, _, _ = self.single_acquire()
+        for field, value in (("preparation_completed", False), ("preparation_elapsed_s", 9.99),
+                             ("preparation_seconds", 0), ("start_authorization_kind", "automatic"),
+                             ("schema", "m1-single-scout-v2")):
+            bad = deepcopy(record); bad[field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate_rows(rows, bad)
+        for field, value in (("angle_gate", "FAIL"), ("timing_gate", "FAIL"), ("read_convert_s", .05)):
+            bad = deepcopy(record); bad["initial_probe"][field] = value
+            with self.assertRaises(ValueError):
+                validate_rows(rows, bad)
+        bad = deepcopy(record); bad["initial_probe"]["sample"]["theta_deg"] += 1
+        with self.assertRaises(ValueError):
+            validate_rows(rows, bad)
+
+    def test_single_start_full_path_uses_existing_limits_and_external_checker(self):
+        from unittest.mock import Mock
+        confirm = Mock(side_effect=AssertionError("second confirmation must not run"))
+        record, rows, pi, _, drivers, text = self.single_acquire(confirm_callback=confirm)
+        self.assertEqual(record["status"], "complete", record)
+        self.assertEqual(record["schema"], "m1-single-scout-v3")
+        self.assertTrue(record["preparation_completed"])
+        self.assertAlmostEqual(record["preparation_elapsed_s"], 10)
+        confirm.assert_not_called()
+        result = check_capture(self.store(record, text))
+        self.assertEqual(result["samples"], 69)
+        self.assertLessEqual(result["command_span_bound_s"], .3)
+        self.assertFalse(any(pi.state.values()))
+        self.assertTrue(drivers[0].closed)
+        for wave in pi.sent:
+            self.assertEqual(audit_wave(wave, .1, 0), {27:5000,17:0,24:0,23:0})
+        run = subprocess.run([sys.executable, "-B", "-m", "tools.check_motor_scout",
+                              str(Path(self.temp.name)/"scout.csv")], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
+
+    def test_single_start_countdown_has_no_wave_and_no_sensor_sample_until_ready(self):
+        seen = []
+        def notify(remaining, pi, sensor, clock):
+            seen.append((remaining, clock.value))
+            self.assertFalse(pi.sent)
+            self.assertFalse(any(pi.state.values()))
+            self.assertEqual(sensor.reads, 0)
+        record, _, _, _, _, _ = self.single_acquire(notify=notify)
+        self.assertEqual(record["status"], "complete", record)
+        self.assertEqual([item[0] for item in seen], list(range(10,0,-1)))
+        self.assertEqual([item[1] for item in seen], list(range(10)))
+
+    def test_single_start_probe_angle_time_and_both_failures_are_preserved_without_wave(self):
+        for options, angle_gate, timing_gate in (
+                ({"angle":6}, "FAIL", "PASS"),
+                ({"fault":"late", "fault_tick":0}, "PASS", "FAIL"),
+                ({"angle":6, "fault":"late", "fault_tick":0}, "FAIL", "FAIL")):
+            record, rows, pi, _, drivers, _ = self.single_acquire(**options)
+            self.assertEqual(record["status"], "void")
+            self.assertFalse(pi.sent)
+            self.assertFalse(rows)
+            self.assertTrue(drivers[0].closed)
+            probe = record["initial_probe"]
+            self.assertEqual((probe["angle_gate"], probe["timing_gate"]), (angle_gate, timing_gate))
+            self.assertIn("theta_deg=", record["reason"])
+            self.assertIn("read_convert_ms=", record["reason"])
+            self.assertEqual(record["nonzero_commands"], 0)
+
+    def test_single_start_initial_sensor_error_never_arms(self):
+        record, rows, pi, _, drivers, _ = self.single_acquire(fault="i2c", fault_tick=0)
+        self.assertEqual(record["status"], "void")
+        self.assertIn("I2C", record["reason"])
+        self.assertFalse(pi.sent)
+        self.assertFalse(rows)
+        self.assertTrue(drivers[0].closed)
+
+    def test_single_start_interrupt_during_preparation_preserves_partial_time_and_stops(self):
+        def notify(remaining, *args):
+            if remaining == 8:
+                raise KeyboardInterrupt
+        record, rows, pi, sensor, drivers, _ = self.single_acquire(notify=notify)
+        self.assertEqual(record["status"], "void")
+        self.assertFalse(record["preparation_completed"])
+        self.assertEqual(record["preparation_elapsed_s"], 2)
+        self.assertEqual(sensor.reads, 0)
+        self.assertFalse(pi.sent)
+        self.assertFalse(rows)
+        self.assertTrue(drivers[0].closed)
+
+    def test_single_start_unelapsed_preparation_is_rejected(self):
+        record, rows, pi, sensor, drivers, _ = self.single_acquire(advance_preparation=False)
+        self.assertEqual(record["status"], "void")
+        self.assertIn("preparation interval", record["reason"])
+        self.assertEqual(sensor.reads, 0)
+        self.assertFalse(pi.sent)
+        self.assertFalse(rows)
+        self.assertTrue(drivers[0].closed)
+
+    def test_single_start_later_faults_still_stop_without_resume(self):
+        for options in ({"fault":"tilt"}, {"fault":"late"}, {"fault":"interrupt"}, {"queue_fail":True}):
+            record, _, pi, _, drivers, _ = self.single_acquire(**options)
+            self.assertEqual(record["status"], "void")
+            self.assertFalse(any(pi.state.values()))
+            self.assertTrue(drivers[0].closed)
+
+    def test_single_start_invalid_authorization_is_rejected_before_setup(self):
+        for flag in (1, None, "yes"):
+            trace = []
+            with self.assertRaisesRegex(ValueError, "authorization"):
+                self.acquire_with_power(single_start_confirmed=flag, trace=trace)
+            self.assertFalse(trace)
+        trace = []
+        with self.assertRaisesRegex(ValueError, "authorization"):
+            self.acquire_with_power(single_start_confirmed=True, trace=trace)
+        self.assertFalse(trace)
+
+    def test_single_start_cli_one_authorization_with_fake_devices(self):
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from unittest.mock import Mock, MagicMock
+        path = Path(self.temp.name)/"single-cli.csv"
+        clock = Clock(); pi = FakePi(clock)
+        sensor = Sensor(pi, self.body)
+        manager = MagicMock()
+        factory = Mock(return_value=manager)
+        original_run = scout.run_trial
+        def run(sensor_arg, stream, **kwargs):
+            def sleep(delay):
+                pi.advance_us(round(delay*1e6)); time.sleep(0)
+            kwargs.update(clock=clock, sleep=sleep, countdown_notify=lambda _:None)
+            return original_run(sensor_arg, stream, **kwargs)
+        def driver(*args, **kwargs):
+            return MDD3AGPIO(self.config, student_present=True, pi=pi, clock=clock, lock_path=self.lock)
+        args = ["scout", "--output", str(path), "--vbat", "11.4", "--student-present", "--cold-boot-connected"]
+        with patch.object(sys, "argv", args), patch.dict(sys.modules, {"smbus2":SimpleNamespace(SMBus=factory)}), \
+                patch.object(scout, "MPU6050", return_value=sensor), \
+                patch.object(scout, "MDD3AGPIO", side_effect=driver), \
+                patch.object(scout, "confirm_single_start", return_value=True) as gate, \
+                patch.object(scout, "run_trial", side_effect=run), \
+                patch('builtins.input', side_effect=AssertionError('unexpected second prompt')), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(scout.main(), 0)
+        gate.assert_called_once_with()
+        self.assertIn("INITIAL_THETA_DEG:", output.getvalue())
+        self.assertEqual(check_capture(path)["samples"], 69)
 
 
 if __name__ == "__main__":

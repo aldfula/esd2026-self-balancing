@@ -2,7 +2,11 @@
 
 Import is inert. Construction with student_present=True touches GPIO unless a
 fake pi object is injected. The caller must provide exclusive daemon waveform
-use, motor power isolation during setup, battery protection and physical stop.
+use, battery protection and physical stop. Setup requires either motor power
+isolation or an explicit student-supervised cold-boot procedure: all wiring
+completed unpowered, wheels clear, no observed motion since power-on, and Low
+initialization before sensor setup. This module cannot verify pre-program boot
+signals; an observation is not a waveform measurement or a boot safety guarantee.
 No CLI, daemon startup or safety-limit override is provided here.
 
 One-shot waves end Low without requiring a later Python callback. This is not

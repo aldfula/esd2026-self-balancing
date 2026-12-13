@@ -76,14 +76,30 @@ class ScoutTests(unittest.TestCase):
         self.lock = str(Path(self.temp.name)/"gpio.lock")
 
     def acquire(self, *, fault=None, angle=0, confirm=True, pi_failure=None, queue_fail=False):
+        return self.acquire_with_power(fault=fault, angle=angle, confirm=confirm,
+                                       pi_failure=pi_failure, queue_fail=queue_fail)
+
+    def acquire_with_power(self, *, fault=None, angle=0, confirm=True, pi_failure=None,
+                           queue_fail=False, power_sequence="isolated_setup",
+                           cold_boot_no_motion_reported=False, trace=None):
         clock = Clock()
         pi = FakePi(clock)
         sensor = Sensor(pi, self.body, fault=fault, angle=angle)
         stream = io.StringIO(newline="")
         made = []
+        original_configure = sensor.configure
+        def configure(**kwargs):
+            if trace is not None:
+                trace.append("sensor_configure")
+            return original_configure(**kwargs)
+        sensor.configure = configure
         def factory():
             driver = MDD3AGPIO(self.config, student_present=True, pi=pi, clock=clock, lock_path=self.lock)
             made.append(driver)
+            if trace is not None:
+                self.assertFalse(any(pi.state.values()))
+                self.assertTrue(all(("write", (pin, 0)) in pi.calls for pin in (27,17,24,23)))
+                trace.append("gpio_low_ready")
             if pi_failure:
                 pi.failures.update(pi_failure)
             return driver
@@ -98,7 +114,9 @@ class ScoutTests(unittest.TestCase):
         with patch.object(scout.CSVWriter, "put", put):
             record = scout.run_trial(sensor, stream, bias=self.bias, body=self.body,
                 config=self.config, vbat=11.4, driver_factory=factory,
-                confirm=lambda: confirm, clock=clock, sleep=sleep)
+                confirm=lambda: confirm, clock=clock, sleep=sleep,
+                power_sequence=power_sequence,
+                cold_boot_no_motion_reported=cold_boot_no_motion_reported)
         rows = list(csv.DictReader(io.StringIO(stream.getvalue())))
         return record, rows, pi, sensor, made, stream.getvalue()
 
@@ -206,7 +224,8 @@ class ScoutTests(unittest.TestCase):
         self.assertEqual(help_run.returncode, 0)
         path = Path(self.temp.name)/"existing.csv"
         path.write_text("preserve original")
-        for flags in ([], ["--student-present"]):
+        for flags in ([], ["--student-present"],
+                      ["--student-present", "--cold-boot-connected"]):
             run = subprocess.run([sys.executable, "-B", "-m", "tools.run_motor_scout",
                 "--output", str(path), "--vbat", "11.4", *flags], cwd=ROOT,
                 text=True, capture_output=True)
@@ -225,6 +244,107 @@ class ScoutTests(unittest.TestCase):
         path.write_text(text.replace("tick,", "t,", 1))
         with self.assertRaises(ValueError):
             check_capture(path)
+
+    def cold_acquire(self, **kwargs):
+        return self.acquire_with_power(power_sequence="cold_boot_connected",
+                                       cold_boot_no_motion_reported=True, **kwargs)
+
+    def test_cold_boot_checker_positive_controls_reject_false_isolation_or_boot_measurement(self):
+        record, rows, _, _, _, _ = self.cold_acquire()
+        for field, value in (("prepared_under_isolation", True),
+                             ("cold_boot_no_motion_reported", False),
+                             ("boot_observation_source", "software_measurement"),
+                             ("boot_gpio_waveform_measured", True),
+                             ("pre_program_output_limit_verified", True),
+                             ("power_sequence", "isolated_setup"),
+                             ("schema", "m1-single-scout-v1")):
+            bad = deepcopy(record); bad[field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate_rows(rows, bad)
+        old, old_rows, _, _, _, _ = self.acquire()
+        old["power_sequence"] = "cold_boot_connected"
+        with self.assertRaises(ValueError):
+            validate_rows(old_rows, old)
+
+    def test_cold_boot_full_path_preserves_legacy_2346_row_fields_and_external_checker(self):
+        old, old_rows, _, _, _, _ = self.acquire()
+        record, rows, pi, _, drivers, text = self.cold_acquire()
+        self.assertEqual(record["status"], "complete", record)
+        self.assertEqual(record["schema"], "m1-single-scout-v2")
+        self.assertIs(record["prepared_under_isolation"], False)
+        self.assertEqual(old["schema"], "m1-single-scout-v1")
+        compared = 0
+        for previous, current in zip(old_rows, rows):
+            for field in scout.FIELDS:
+                self.assertEqual(previous[field], current[field], field)
+                compared += 1
+        self.assertEqual(compared, 2346)
+        path = self.store(record, text)
+        result = check_capture(path)
+        self.assertEqual(result["samples"], 69)
+        self.assertEqual(result["physical_verdict"], "pending_student_observation")
+        for wave in pi.sent:
+            self.assertEqual(audit_wave(wave, .1, 0), {27:5000,17:0,24:0,23:0})
+        self.assertTrue(drivers[0].closed)
+        run = subprocess.run([sys.executable, "-B", "-m", "tools.check_motor_scout", str(path)],
+                              cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
+
+    def test_cold_boot_low_initialization_precedes_sensor_setup(self):
+        cold_trace, old_trace = [], []
+        self.cold_acquire(trace=cold_trace)
+        self.acquire_with_power(trace=old_trace)
+        self.assertEqual(cold_trace, ["gpio_low_ready", "sensor_configure"])
+        self.assertEqual(old_trace, ["sensor_configure", "gpio_low_ready"])
+
+    def test_cold_boot_unconfirmed_observation_rejected_before_any_device(self):
+        for reported in (False, None, 1, "yes"):
+            with self.assertRaisesRegex(ValueError, "observation"):
+                self.acquire_with_power(power_sequence="cold_boot_connected",
+                                        cold_boot_no_motion_reported=reported)
+        with self.assertRaisesRegex(ValueError, "unknown power"):
+            self.acquire_with_power(power_sequence="anything_else")
+
+    def test_cold_boot_sensor_setup_or_start_angle_failure_closes_low(self):
+        for options in ({"angle":6}, {"fault":"settings"}):
+            record, rows, pi, _, drivers, _ = self.cold_acquire(**options)
+            self.assertEqual(record["status"], "void")
+            self.assertEqual(len(drivers), 1)
+            self.assertFalse(pi.sent)
+            self.assertFalse(any(pi.state.values()))
+            self.assertTrue(drivers[0].closed)
+            self.assertFalse(rows)
+
+    def test_cold_boot_faults_and_declined_arm_never_resume(self):
+        for options in ({"fault":"i2c"}, {"fault":"tilt"}, {"fault":"late"},
+                        {"fault":"interrupt"}, {"queue_fail":True}, {"confirm":False}):
+            record, _, pi, _, drivers, _ = self.cold_acquire(**options)
+            self.assertEqual(record["status"], "void")
+            self.assertFalse(any(pi.state.values()))
+            self.assertTrue(drivers[0].closed)
+
+    def test_cold_boot_human_gate_requires_exact_confirmation_and_discloses_limit(self):
+        prompts, messages = [], []
+        def answer(prompt):
+            prompts.append(prompt)
+            return "COLD_BOOT_STILL"
+        self.assertTrue(scout.confirm_cold_boot(answer, messages.append))
+        self.assertIn("cannot guarantee", " ".join(messages))
+        self.assertIn("wiring unchanged", " ".join(messages))
+        self.assertIn("no motion since boot", prompts[0])
+        self.assertFalse(scout.confirm_cold_boot(lambda _: "SETUP_ISOLATED", lambda _: None))
+
+    def test_cold_boot_cli_declined_setup_creates_no_log_or_device(self):
+        from contextlib import redirect_stdout
+        path = Path(self.temp.name)/"declined.csv"
+        args = ["scout", "--output", str(path), "--vbat", "11.4",
+                "--student-present", "--cold-boot-connected"]
+        with patch.object(sys, "argv", args), patch.object(scout, "confirm_cold_boot", return_value=False), \
+                patch.object(scout, "MDD3AGPIO") as gpio, redirect_stdout(io.StringIO()):
+            self.assertEqual(scout.main(), 1)
+        gpio.assert_not_called()
+        self.assertFalse(path.exists())
+        self.assertFalse(Path(str(path)+".json").exists())
 
 
 if __name__ == "__main__":

@@ -10,7 +10,6 @@ import argparse
 from copy import deepcopy
 from datetime import datetime
 import json
-import math
 from pathlib import Path
 import statistics
 import subprocess
@@ -56,9 +55,16 @@ def validate_setup(bias, body, config):
 
 
 def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
-              confirm, clock=time.monotonic, sleep=time.sleep, metadata=None):
+              confirm, clock=time.monotonic, sleep=time.sleep, metadata=None,
+              power_sequence="isolated_setup", cold_boot_no_motion_reported=False):
     """Dependency-injected acquisition; tests supply FakePi and fake I2C only."""
     bias, body, caps = validate_setup(bias, body, config)
+    if power_sequence not in ("isolated_setup", "cold_boot_connected"):
+        raise ValueError("unknown power sequence")
+    cold_boot = power_sequence == "cold_boot_connected"
+    if ((cold_boot and cold_boot_no_motion_reported is not True) or
+            (not cold_boot and cold_boot_no_motion_reported is not False)):
+        raise ValueError("explicit cold-boot stationary observation is required")
     if finite_number(vbat, "pre-run battery voltage") <= 0:
         raise ValueError("positive manual pre-run voltage is required")
     duration = caps["MOTOR_TEST_MAX_SECONDS"]
@@ -75,20 +81,30 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
         gyro_bias=deepcopy(bias), body_pitch=deepcopy(body), nonzero_commands=0,
         wave_window_s=command_deadline_s(), prepared_under_isolation=False,
         student_arm_confirmed=False, stop_errors=[])
+    if cold_boot:
+        record.update(schema="m1-single-scout-v2", power_sequence=power_sequence,
+            cold_boot_no_motion_reported=True, boot_observation_source="student_report",
+            boot_gpio_waveform_measured=False, pre_program_output_limit_verified=False)
     writer = CSVWriter(stream, diagnostics=True, fields=FIELDS)
     driver = None
     times = []
     previous = None
     try:
+        if cold_boot:
+            # Already powered: request Low before slower sensor configuration.
+            # This cannot establish the GPIO state before this program started.
+            driver = driver_factory()
+            record["driver_start"] = driver.snapshot()
         record["registers_start"] = sensor.configure(sleep=sleep)
-        # Validate the real sensor before constructing any GPIO connection.
+        # The legacy isolated setup validates the IMU before touching GPIO.
         before = clock()
         probe = apply_body_pitch(apply_gyro_bias(sensor.read(), bias), body)
         if clock()-before >= command_deadline_s() or abs(probe["theta_deg"]) > caps["MOTOR_TEST_START_TILT_DEG"]:
             raise ValueError("initial sensor/starting angle gate rejected setup")
-        driver = driver_factory()
-        record["prepared_under_isolation"] = True
-        record["driver_start"] = driver.snapshot()
+        if not cold_boot:
+            driver = driver_factory()
+            record["prepared_under_isolation"] = True
+            record["driver_start"] = driver.snapshot()
         if confirm() is not True:
             raise ValueError("student declined the single M1-positive arm")
         record["student_arm_confirmed"] = True
@@ -193,15 +209,29 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
     return record
 
 
+def confirm_cold_boot(input_fn=input, print_fn=print):
+    """Human observation gate, never a measurement of the pre-program GPIO."""
+    print_fn("All wiring must have been completed with ALL power off. Wheels clear, "
+             "body fixed, fuse/battery protection and reachable power cutoff required. "
+             "If either motor moved during boot, cut power and stop; do not continue.")
+    print_fn("Keep wiring unchanged while powered. Report boot-to-now stationary observation; "
+             "this program cannot guarantee or measure GPIO before it starts.")
+    return input_fn("Confirm power-off wiring and no motion since boot; type COLD_BOOT_STILL: ") == "COLD_BOOT_STILL"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--vbat", type=float, required=True)
     parser.add_argument("--student-present", action="store_true")
+    parser.add_argument("--cold-boot-connected", action="store_true",
+                        help="wiring completed with all power off, then booted under student observation")
     args = parser.parse_args()
     try:
         if not args.student_present:
             raise ValueError("explicit --student-present required")
+        if not args.cold_boot_connected:
+            raise ValueError("explicit --cold-boot-connected required; do not reconnect live wiring")
         if args.output.suffix != ".csv" or finite_number(args.vbat, "vbat") <= 0:
             raise ValueError("require .csv output and positive pre-run voltage")
         sidecar = Path(str(args.output)+".json")
@@ -213,14 +243,13 @@ def main():
         validate_setup(bias, body, config)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print("Motor supply MUST be isolated. Wheels clear, body fixed, fuse/battery protection, "
-          "reachable power cutoff, exclusive daemon use and no other motor program required.")
-    if input("Confirm all setup conditions; type SETUP_ISOLATED: ") != "SETUP_ISOLATED":
+    print("Require exclusive daemon use and no other motor program.")
+    if not confirm_cold_boot():
         print("CANCELLED: no devices opened")
         return 1
     def confirm():
-        print("Inputs requested Low and driver disarmed. Connect motor supply while wheels "
-              "remain clear. Only M1 electrical +10%, <=0.3s. Cut power on unexpected motion.")
+        print("Inputs requested Low and driver disarmed. Keep existing wiring unchanged. "
+              "Only M1 electrical +10%, <=0.3s. Cut power on unexpected motion.")
         return input("Ready beside cutoff; type M1_PLUS_ONCE: ") == "M1_PLUS_ONCE"
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -236,7 +265,8 @@ def main():
                 with SMBus(1) as bus:
                     run_trial(MPU6050(bus), stream, bias=bias, body=body, config=config,
                         vbat=args.vbat, confirm=confirm, metadata=record,
-                        driver_factory=lambda: MDD3AGPIO(config, student_present=True))
+                        driver_factory=lambda: MDD3AGPIO(config, student_present=True),
+                        power_sequence="cold_boot_connected", cold_boot_no_motion_reported=True)
             except Exception as exc:
                 record.update(status="void", reason=f"{type(exc).__name__}: {exc}")
             meta.seek(0); json.dump(record, meta, indent=2, allow_nan=False)
@@ -246,7 +276,9 @@ def main():
         return 1
     print(f"{record['status'].upper()}: {args.output} samples={record.get('samples', 0)} "
           "PHYSICAL_MOTION_AND_STOP_PENDING_STUDENT")
-    print("Disconnect motor supply. Report actual wheel/direction/stop; do not increase or repeat automatically.")
+    print("Keep wheels clear and wiring unchanged. Before changing wiring, shut down Pi and "
+          "cut all power. Cut power immediately on unexpected motion. Report actual "
+          "wheel/direction/stop; do not increase or repeat automatically.")
     return 0 if record["status"] == "complete" else 1
 
 

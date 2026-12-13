@@ -28,7 +28,10 @@ def unique(pairs):
 
 
 def validate_rows(rows, record):
-    expected = dict(schema="m1-single-scout-v1", status="complete", reason="",
+    schema = record.get("schema") if isinstance(record, dict) else None
+    if schema not in ("m1-single-scout-v1", "m1-single-scout-v2"):
+        raise ValueError("unknown scout schema")
+    expected = dict(schema=schema, status="complete", reason="",
         rate_hz=SAMPLE_RATE_HZ, sensor_rate_hz=100.0, i2c_err=0,
         command_kind="daemon_ack_not_physical_measurement", motor_interface="pigpio_one_shot_wave",
         physical_verdict="pending_student_observation", baseline_s=1.0, post_s=1.0,
@@ -36,9 +39,20 @@ def validate_rows(rows, record):
     if not isinstance(record, dict) or any(record.get(k) != v for k, v in expected.items()):
         raise ValueError("run state/settings mismatch")
     if (record.get("control_ready") is not False or
-            record.get("prepared_under_isolation") is not True or
             record.get("student_arm_confirmed") is not True or record.get("stop_errors") != []):
         raise ValueError("missing supervised setup or stop acknowledgement")
+    boot_fields = {"power_sequence", "cold_boot_no_motion_reported", "boot_observation_source",
+                   "boot_gpio_waveform_measured", "pre_program_output_limit_verified"}
+    if schema == "m1-single-scout-v1":
+        if record.get("prepared_under_isolation") is not True or boot_fields.intersection(record):
+            raise ValueError("legacy isolated-setup contract mismatch")
+    elif (record.get("power_sequence") != "cold_boot_connected" or
+          record.get("prepared_under_isolation") is not False or
+          record.get("cold_boot_no_motion_reported") is not True or
+          record.get("boot_observation_source") != "student_report" or
+          record.get("boot_gpio_waveform_measured") is not False or
+          record.get("pre_program_output_limit_verified") is not False):
+        raise ValueError("cold-boot observation/measurement contract mismatch")
     bias, body, _ = validate_setup(record["gyro_bias"], record["body_pitch"], record["wiring"])
     caps = record["limits"]
     expected_caps = dict(MOTOR_MAX_DUTY=0.10, MOTOR_TEST_DUTY=0.10,

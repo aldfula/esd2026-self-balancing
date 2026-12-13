@@ -34,6 +34,12 @@ CONFIGS = {
 }
 
 
+def validate_previous_run_name(name):
+    if not isinstance(name, str) or Path(name).name != name or Path(name).suffix != '.csv':
+        raise ValueError('require a previous PD CSV filename')
+    return name
+
+
 def validate_pd_setup(bias,body,wiring,config):
     bias,body,caps=validate_setup(bias,body,wiring)
     config=validate_config(config)
@@ -45,10 +51,18 @@ def validate_pd_setup(bias,body,wiring,config):
 
 def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
               pd_confirmed=False,cold_boot_no_motion_reported=False,
+              previous_run=None,same_boot_stopped_reported=False,
               clock=time.monotonic,sleep=time.sleep,notify=print,metadata=None):
     bias,body,caps,config=validate_pd_setup(bias,body,wiring,config)
-    if pd_confirmed is not True or cold_boot_no_motion_reported is not True:
-        raise ValueError('explicit PD scout authorization and boot observation required')
+    if pd_confirmed is not True:
+        raise ValueError('explicit PD scout authorization required')
+    if previous_run is None:
+        if cold_boot_no_motion_reported is not True or same_boot_stopped_reported is not False:
+            raise ValueError('explicit PD scout authorization and boot observation required')
+    else:
+        validate_previous_run_name(previous_run)
+        if cold_boot_no_motion_reported is not False or same_boot_stopped_reported is not True:
+            raise ValueError('explicit same-boot stop and setup confirmation required')
     if finite_number(vbat,'pre-run voltage') <= 0:
         raise ValueError('positive manual voltage required')
     runtime=PDScout(bias,body,config,caps)
@@ -68,6 +82,11 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
         vbat=vbat,vbat_source='manual_pre_run',motor_interface='pigpio_one_shot_wave',
         command_kind='daemon_ack_not_physical_measurement',wave_window_s=command_deadline_s(),
         physical_verdict='pending_student_observation',stop_errors=[])
+    if previous_run is not None:
+        record.update(power_sequence='same_boot_continuation',
+            cold_boot_no_motion_reported=False,
+            boot_observation_scope='same_boot_stop_and_setup_reported',
+            previous_pd_run=previous_run,same_boot_stopped_reported=True)
     writer=CSVWriter(stream,diagnostics=True,fields=FIELDS)
     driver=None
     times=[]
@@ -206,15 +225,21 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
     return record
 
 
-def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA]):
-    print_fn('All wiring completed with ALL power off; no motion since boot. Wheels clear, '
-             'body fixed, fuse/battery protection and reachable cutoff required. '
+def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],previous_run=None):
+    if previous_run is None:
+        print_fn('All wiring completed with ALL power off; no motion since boot.')
+        token = 'START_PD_ONCE'
+    else:
+        print_fn(f'Previous PD log checked: {previous_run!r}. Confirm the same boot and power, '
+                 'unchanged wiring and support, both wheels stopped now, and no intervening motor run.')
+        token = 'CONTINUE_PD_ONCE'
+    print_fn('Wheels clear, body fixed, fuse/battery protection and reachable cutoff required. '
              'Exclusive daemon use; no other motor program. Keep powered wiring unchanged.')
     print_fn('Authorize ONE provisional PD response scout on BOTH motors, <=10% each, <=0.3s budget. '
              f'Kp={kp:g} Kd=.002 target=0deg tau=.1s. This is not free balancing. '
              '10 seconds preparation after confirmation, no further typing. '
              'Cut power on unexpected motion or stop failure. Pre-program GPIO is not measured or guaranteed.')
-    return input_fn('Confirm setup, boot observation and one PD scout; type START_PD_ONCE: ')=='START_PD_ONCE'
+    return input_fn(f'Confirm the conditions above and one PD scout; type {token}: ') == token
 
 
 def main():
@@ -224,11 +249,14 @@ def main():
     parser.add_argument('--candidate', choices=CONFIGS, default='baseline',
                         help='select a fixed PD candidate (default: baseline)')
     parser.add_argument('--student-present',action='store_true')
-    parser.add_argument('--cold-boot-connected',action='store_true')
+    startup = parser.add_mutually_exclusive_group(required=True)
+    startup.add_argument('--cold-boot-connected',action='store_true')
+    startup.add_argument('--continue-from',type=Path,metavar='PREVIOUS_PD_CSV',
+                         help='continue in the same boot after a verified complete PD run')
     args=parser.parse_args()
     try:
-        if not args.student_present or not args.cold_boot_connected:
-            raise ValueError('explicit supervised cold-boot flags required')
+        if not args.student_present:
+            raise ValueError('explicit student presence required')
         sidecar=Path(str(args.output)+'.json')
         if args.output.suffix!='.csv' or finite_number(args.vbat,'vbat')<=0:
             raise ValueError('require .csv and positive pre-run voltage')
@@ -242,8 +270,16 @@ def main():
         if config['schema'] != expected_schema:
             raise ValueError('PD configuration does not match the selected candidate')
         validate_pd_setup(bias,body,wiring,config)
-    except (OSError,ValueError,KeyError,TypeError) as exc:parser.error(str(exc))
-    if not confirm_pd(kp=config['pd']['kp_duty_per_deg']):
+        confirmation = {'kp': config['pd']['kp_duty_per_deg']}
+        if args.continue_from is not None:
+            from tools.check_pd_motor_scout import check_capture
+            previous_run = validate_previous_run_name(args.continue_from.name)
+            check_capture(args.continue_from, expected_setup={
+                'gyro_bias': bias, 'body_pitch': body, 'wiring': wiring,
+            })
+            confirmation['previous_run'] = previous_run
+    except (OSError,ValueError,KeyError,TypeError,OverflowError) as exc:parser.error(str(exc))
+    if not confirm_pd(**confirmation):
         print('CANCELLED: no devices opened')
         return 1
     record=dict(started_at=datetime.now().astimezone().isoformat())
@@ -259,7 +295,9 @@ def main():
                 with SMBus(1) as bus:
                     run_trial(MPU6050(bus),stream,bias=bias,body=body,wiring=wiring,config=config,
                         vbat=args.vbat,driver_factory=lambda:MDD3AGPIO(wiring,student_present=True),
-                        pd_confirmed=True,cold_boot_no_motion_reported=True,metadata=record,
+                        pd_confirmed=True,cold_boot_no_motion_reported=args.cold_boot_connected,
+                        previous_run=confirmation.get('previous_run'),
+                        same_boot_stopped_reported=args.continue_from is not None,metadata=record,
                         notify=lambda text:print(text,flush=True))
             except Exception as exc:record.update(status='void',reason=f'{type(exc).__name__}: {exc}')
             meta.seek(0);json.dump(record,meta,indent=2,allow_nan=False);meta.write('\n');meta.truncate()

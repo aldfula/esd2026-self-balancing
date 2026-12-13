@@ -20,20 +20,33 @@ from src.sensing.mpu6050 import REGISTERS
 from tools.check_motor_scout import unique
 from tools.run_motor_scout import ROOT
 from tools.run_motor_sequence import require_stop
-from tools.run_pd_motor_scout import FIELDS,validate_pd_setup
+from tools.run_pd_motor_scout import FIELDS,validate_pd_setup,validate_previous_run_name
 
 
 def validate_rows(rows,record):
     expected=dict(schema='pd-motor-scout-v1',mode='supervised_pd_response_scout',status='complete',reason='',
-        power_sequence='cold_boot_connected',boot_observation_source='student_report',
-        boot_observation_scope='before_program_only',preparation_seconds=10,
+        boot_observation_source='student_report',preparation_seconds=10,
         start_authorization_kind='student_pd_confirmation_before_preparation',rate_hz=30.,sensor_rate_hz=100.,
         seconds=2.3,baseline_s=1.,post_s=1.,vbat_source='manual_pre_run',i2c_err=0,stop_errors=[],
         motor_interface='pigpio_one_shot_wave',command_kind='daemon_ack_not_physical_measurement',
         wave_window_s=.05,physical_verdict='pending_student_observation')
     if not isinstance(record,dict) or any(record.get(k)!=v for k,v in expected.items()):
         raise ValueError('PD scout state/settings mismatch')
-    for key,value in dict(pd_confirmed=True,cold_boot_no_motion_reported=True,control_ready=False,
+    sequence = record.get('power_sequence')
+    if sequence == 'cold_boot_connected':
+        if (record.get('cold_boot_no_motion_reported') is not True or
+                record.get('boot_observation_scope') != 'before_program_only' or
+                'previous_pd_run' in record or 'same_boot_stopped_reported' in record):
+            raise ValueError('cold-boot confirmation mismatch')
+    elif sequence == 'same_boot_continuation':
+        if (record.get('cold_boot_no_motion_reported') is not False or
+                record.get('boot_observation_scope') != 'same_boot_stop_and_setup_reported' or
+                record.get('same_boot_stopped_reported') is not True):
+            raise ValueError('same-boot confirmation mismatch')
+        validate_previous_run_name(record.get('previous_pd_run'))
+    else:
+        raise ValueError('unknown PD power sequence')
+    for key,value in dict(pd_confirmed=True,control_ready=False,
             balance_validated=False,boot_gpio_waveform_measured=False,pre_program_output_limit_verified=False,
             prepared_under_isolation=False,preparation_completed=True,fault_latched=False).items():
         if record.get(key) is not value:raise ValueError('PD scout flag mismatch: '+key)
@@ -163,7 +176,7 @@ def validate_rows(rows,record):
         physical_verdict='pending_student_observation')
 
 
-def check_capture(path):
+def check_capture(path, *, expected_setup=None):
     path=Path(path)
     checked=subprocess.run([sys.executable,'-B',str(ROOT/'tools/check_log.py'),str(path),'--rate','30'],
                            cwd=ROOT,text=True,capture_output=True)
@@ -173,7 +186,12 @@ def check_capture(path):
         if reader.fieldnames!=list(FIELDS):raise ValueError('unexpected/duplicate CSV header')
         rows=list(reader)
     with Path(str(path)+'.json').open() as stream:record=json.load(stream,object_pairs_hook=unique)
-    return validate_rows(rows,record)
+    result = validate_rows(rows,record)
+    if expected_setup is not None:
+        for key, expected in expected_setup.items():
+            if record.get(key) != expected:
+                raise ValueError(f'previous PD setup differs: {key}')
+    return result
 
 
 def main():

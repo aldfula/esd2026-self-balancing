@@ -357,7 +357,7 @@ class PDScoutTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.check_cli_candidate(candidate, kp, duty)
 
-    def check_cli_candidate(self, candidate, kp, duty):
+    def check_cli_candidate(self, candidate, kp, duty, *, previous_path=None):
         clock,pi,_,sensor,_=self.devices(angle=3.89)
         manager=MagicMock();original=scout.run_trial
         path=Path(self.directory.name)/f'cli-{candidate}.csv'
@@ -367,7 +367,13 @@ class PDScoutTests(unittest.TestCase):
             return original(sensor_arg,stream,**kwargs)
         def driver(*_,**__):return MDD3AGPIO(self.wiring,student_present=True,pi=pi,clock=clock,
                                           lock_path=str(Path(self.directory.name)/'cli.lock'))
-        args=['pd','--output',str(path),'--vbat','11.28','--student-present','--cold-boot-connected']
+        args=['pd','--output',str(path),'--vbat','11.28','--student-present']
+        confirmation = {'kp': kp}
+        if previous_path is None:
+            args.append('--cold-boot-connected')
+        else:
+            args.extend(('--continue-from', str(previous_path)))
+            confirmation['previous_run'] = previous_path.name
         if candidate is not None:
             args.extend(('--candidate', candidate))
         with patch.object(sys,'argv',args),patch.dict(sys.modules,{'smbus2':SimpleNamespace(SMBus=Mock(return_value=manager))}), \
@@ -375,7 +381,7 @@ class PDScoutTests(unittest.TestCase):
                 patch.object(scout,'run_trial',side_effect=run),patch.object(scout,'confirm_pd',return_value=True) as gate, \
                 patch('builtins.input',side_effect=AssertionError('unexpected extra input')),redirect_stdout(io.StringIO()) as output:
             self.assertEqual(scout.main(),0,output.getvalue())
-        gate.assert_called_once_with(kp=kp)
+        gate.assert_called_once_with(**confirmation)
         result=check_capture(path)
         self.assertEqual(result['samples'],69)
         self.assertEqual(result['nonzero_commands'],6)
@@ -388,3 +394,59 @@ class PDScoutTests(unittest.TestCase):
             audit_wave(wave, duty, duty)
         run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        return path
+
+    def test_same_boot_cli_accepts_a_verified_cold_boot_run_and_records_its_scope(self):
+        previous = self.check_cli_candidate(None, .01, .038)
+        path = self.check_cli_candidate('kp015', .015, .058, previous_path=previous)
+        meta = Path(str(path)+'.json')
+        record = json.loads(meta.read_text())
+        self.assertEqual(record['power_sequence'], 'same_boot_continuation')
+        self.assertEqual(record['previous_pd_run'], previous.name)
+        self.assertIs(record['cold_boot_no_motion_reported'], False)
+        self.assertIs(record['same_boot_stopped_reported'], True)
+        record['cold_boot_no_motion_reported'] = True
+        meta.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'same-boot confirmation'):
+            check_capture(path)
+
+    def test_same_boot_rejects_unusable_previous_logs_before_confirmation_or_devices(self):
+        record, _, _, _, _, _, text = self.acquire()
+        previous = self.store(record, text)
+        metadata = Path(str(previous)+'.json')
+        output = Path(self.directory.name)/'continuation.csv'
+        args = ['pd', '--output', str(output), '--vbat', '11.28', '--student-present',
+                '--continue-from', str(previous)]
+        for bad in ('missing', 'void', 'stop_error', 'different_setup'):
+            with self.subTest(bad=bad):
+                edited = deepcopy(record)
+                if bad == 'missing':
+                    metadata.unlink()
+                else:
+                    if bad == 'void':
+                        edited['status'] = 'void'
+                    elif bad == 'stop_error':
+                        edited['driver_end']['zero_command_confirmed'] = False
+                    else:
+                        edited['wiring']['channels']['m1']['student_label'] = 'changed'
+                        for phase in ('driver_start', 'driver_stop', 'driver_end'):
+                            edited[phase]['config'] = edited['wiring']
+                    metadata.write_text(json.dumps(edited))
+                with patch.object(sys, 'argv', args), patch.object(scout, 'confirm_pd') as confirm, \
+                        patch.object(scout, 'MDD3AGPIO') as driver, patch('sys.stderr', new=io.StringIO()), \
+                        self.assertRaises(SystemExit):
+                    scout.main()
+                confirm.assert_not_called()
+                driver.assert_not_called()
+                self.assertFalse(output.exists())
+
+    def test_same_boot_requires_its_own_student_confirmation(self):
+        for response, accepted in [('START_PD_ONCE', False), ('CONTINUE_PD_ONCE', True)]:
+            self.assertIs(scout.confirm_pd(lambda _: response, lambda _: None,
+                                          previous_run='pd-r03.csv'), accepted)
+        factory = Mock()
+        with self.assertRaisesRegex(ValueError, 'same-boot stop and setup confirmation'):
+            scout.run_trial(Mock(), io.StringIO(), bias=self.bias, body=self.body, wiring=self.wiring,
+                config=self.config, vbat=11.28, driver_factory=factory, pd_confirmed=True,
+                previous_run='pd-r03.csv')
+        factory.assert_not_called()

@@ -16,7 +16,9 @@ import sys
 import time
 
 from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
-from src.control.pd_motor_scout import PDScout, load_config, validate_config
+from src.control.pd_motor_scout import (
+    BASELINE_SCHEMA, KP015_SCHEMA, KP_BY_SCHEMA, PDScout, load_config, validate_config,
+)
 from src.sensing.complementary import finite_number
 from src.sensing.imu_calib import apply_body_pitch, apply_gyro_bias, load_body_pitch, load_gyro_bias
 from src.sensing.mpu6050 import MPU6050, SAMPLE_RATE_HZ
@@ -26,6 +28,10 @@ from tools.run_motor_sequence import require_stop
 
 PD_FIELDS = ('theta_filtered_deg','dt_s','alpha','p_term','d_term','u_request','u_limited','saturated')
 FIELDS = SCOUT_FIELDS+PD_FIELDS
+CONFIGS = {
+    'baseline': ('pd_motor_scout.json', BASELINE_SCHEMA),
+    'kp015': ('pd_motor_scout_kp015.json', KP015_SCHEMA),
+}
 
 
 def validate_pd_setup(bias,body,wiring,config):
@@ -200,12 +206,12 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
     return record
 
 
-def confirm_pd(input_fn=input,print_fn=print):
+def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA]):
     print_fn('All wiring completed with ALL power off; no motion since boot. Wheels clear, '
              'body fixed, fuse/battery protection and reachable cutoff required. '
              'Exclusive daemon use; no other motor program. Keep powered wiring unchanged.')
     print_fn('Authorize ONE provisional PD response scout on BOTH motors, <=10% each, <=0.3s budget. '
-             'Kp=.01 Kd=.002 target=0deg tau=.1s. This is not free balancing. '
+             f'Kp={kp:g} Kd=.002 target=0deg tau=.1s. This is not free balancing. '
              '10 seconds preparation after confirmation, no further typing. '
              'Cut power on unexpected motion or stop failure. Pre-program GPIO is not measured or guaranteed.')
     return input_fn('Confirm setup, boot observation and one PD scout; type START_PD_ONCE: ')=='START_PD_ONCE'
@@ -215,6 +221,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--vbat',type=float,required=True)
+    parser.add_argument('--candidate', choices=CONFIGS, default='baseline',
+                        help='select a fixed PD candidate (default: baseline)')
     parser.add_argument('--student-present',action='store_true')
     parser.add_argument('--cold-boot-connected',action='store_true')
     args=parser.parse_args()
@@ -229,10 +237,13 @@ def main():
         bias=load_gyro_bias(ROOT/'config/imu_gyro_bias.json')
         body=load_body_pitch(ROOT/'config/imu_body_pitch_preview.json')
         wiring=load_gpio_config(ROOT/'config/mdd3a_gpio.json')
-        config=load_config(ROOT/'config/pd_motor_scout.json')
+        config_name, expected_schema = CONFIGS[args.candidate]
+        config=load_config(ROOT/'config'/config_name)
+        if config['schema'] != expected_schema:
+            raise ValueError('PD configuration does not match the selected candidate')
         validate_pd_setup(bias,body,wiring,config)
     except (OSError,ValueError,KeyError,TypeError) as exc:parser.error(str(exc))
-    if not confirm_pd():
+    if not confirm_pd(kp=config['pd']['kp_duty_per_deg']):
         print('CANCELLED: no devices opened')
         return 1
     record=dict(started_at=datetime.now().astimezone().isoformat())

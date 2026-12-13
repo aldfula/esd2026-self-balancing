@@ -189,6 +189,28 @@ class PDScoutTests(unittest.TestCase):
         for row,wave in zip(active,pi.sent):audit_wave(wave,float(row['u_l']),float(row['u_r']))
         self.assertEqual(check_capture(self.store(record,text))['nonzero_commands'],6)
 
+    def test_kp015_remains_limited_and_stops_at_first_sensor_fault(self):
+        self.config = load_config(ROOT/'config/pd_motor_scout_kp015.json')
+        def profile(index):
+            if 31 <= index <= 36:
+                return 2, 90 if index % 2 else -90
+            return 2, 0
+
+        record, rows, pi, _, _, _, _ = self.acquire(profile=profile)
+        self.assertEqual(record['status'], 'complete', record['reason'])
+        applied = [(float(row['u_l']), float(row['u_r']))
+                   for row in rows if row['phase'] == 'drive']
+        self.assertEqual(applied, [(.1, .1), (-.1, -.1)] * 3)
+        self.assertEqual(len(pi.sent), 6)
+        for wave, command in zip(pi.sent, applied):
+            audit_wave(wave, *command)
+
+        record, _, pi, _, reads, _, _ = self.acquire(fault='stale', at=34)
+        self.assertEqual(record['status'], 'void')
+        self.assertTrue(record['fault_latched'])
+        self.assertEqual((len(reads), len(pi.sent)), (35, 3))
+        self.assertFalse(any(pi.state.values()))
+
     def test_zero_quantized_request_is_void_without_artificial_minimum_output(self):
         record,rows,pi,_,_,_,_=self.acquire(angle=0)
         self.assertEqual(record['status'],'void')
@@ -270,6 +292,9 @@ class PDScoutTests(unittest.TestCase):
         for field,value in (('kp_duty_per_deg',.02),('ki',1),('kd_duty_per_dps',True)):
             bad=deepcopy(self.config);bad['pd'][field]=value
             with self.assertRaises(ValueError):validate_config(bad)
+        bad=load_config(ROOT/'config/pd_motor_scout_kp015.json')
+        bad['pd']['kp_duty_per_deg']=.01
+        with self.assertRaises(ValueError):validate_config(bad)
         path=Path(self.directory.name)/'duplicate.json';path.write_text('{"mode":1,"mode":2}')
         with self.assertRaisesRegex(ValueError,'duplicate'):load_config(path)
         for confirmed,reported in ((False,True),(1,True),(True,False),(True,1)):
@@ -311,7 +336,7 @@ class PDScoutTests(unittest.TestCase):
         with patch.object(sys,'argv',args),patch.object(scout,'confirm_pd',return_value=False) as gate, \
                 patch.object(scout,'MDD3AGPIO') as gpio,redirect_stdout(io.StringIO()):
             self.assertEqual(scout.main(),1)
-        gate.assert_called_once_with();gpio.assert_not_called();self.assertFalse(path.exists())
+        gate.assert_called_once_with(kp=.01);gpio.assert_not_called();self.assertFalse(path.exists())
         path.write_text('preserve')
         for arguments in (args,args[:-2]):
             with patch.object(sys,'argv',arguments),patch.object(scout,'confirm_pd') as gate, \
@@ -325,9 +350,17 @@ class PDScoutTests(unittest.TestCase):
         self.assertTrue(scout.confirm_pd(lambda p:prompts.append(p) or 'START_PD_ONCE',lambda _:None))
         self.assertEqual(len(prompts),1)
         self.assertFalse(scout.confirm_pd(lambda _:'START_MOTOR_SEQUENCE',lambda _:None))
-        clock,pi,_,sensor,_=self.devices()
+        messages = []
+        self.assertTrue(scout.confirm_pd(lambda _:'START_PD_ONCE', messages.append, kp=.015))
+        self.assertIn('Kp=0.015', ' '.join(messages))
+        for candidate, kp, duty in ((None, .01, .038), ('kp015', .015, .058)):
+            with self.subTest(candidate=candidate):
+                self.check_cli_candidate(candidate, kp, duty)
+
+    def check_cli_candidate(self, candidate, kp, duty):
+        clock,pi,_,sensor,_=self.devices(angle=3.89)
         manager=MagicMock();original=scout.run_trial
-        path=Path(self.directory.name)/'cli.csv'
+        path=Path(self.directory.name)/f'cli-{candidate}.csv'
         def run(sensor_arg,stream,**kwargs):
             def sleep(delay):pi.advance_us(round(delay*1_000_000));time.sleep(0)
             kwargs.update(clock=clock,sleep=sleep)
@@ -335,13 +368,23 @@ class PDScoutTests(unittest.TestCase):
         def driver(*_,**__):return MDD3AGPIO(self.wiring,student_present=True,pi=pi,clock=clock,
                                           lock_path=str(Path(self.directory.name)/'cli.lock'))
         args=['pd','--output',str(path),'--vbat','11.28','--student-present','--cold-boot-connected']
+        if candidate is not None:
+            args.extend(('--candidate', candidate))
         with patch.object(sys,'argv',args),patch.dict(sys.modules,{'smbus2':SimpleNamespace(SMBus=Mock(return_value=manager))}), \
                 patch.object(scout,'MPU6050',return_value=sensor),patch.object(scout,'MDD3AGPIO',side_effect=driver), \
                 patch.object(scout,'run_trial',side_effect=run),patch.object(scout,'confirm_pd',return_value=True) as gate, \
                 patch('builtins.input',side_effect=AssertionError('unexpected extra input')),redirect_stdout(io.StringIO()) as output:
             self.assertEqual(scout.main(),0,output.getvalue())
-        gate.assert_called_once_with()
+        gate.assert_called_once_with(kp=kp)
         result=check_capture(path)
         self.assertEqual(result['samples'],69)
+        self.assertEqual(result['nonzero_commands'],6)
+        with path.open() as stream:
+            commands = [(float(row['u_l']), float(row['u_r']))
+                        for row in csv.DictReader(stream) if row['phase'] == 'drive']
+        self.assertEqual(commands, [(duty, duty)] * 6)
+        self.assertEqual(len(pi.sent), 6)
+        for wave in pi.sent:
+            audit_wave(wave, duty, duty)
         run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)

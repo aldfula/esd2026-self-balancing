@@ -11,12 +11,18 @@ from src.sensing.imu_calib import (apply_body_pitch, apply_gyro_bias,
 from src.sensing.mpu6050 import SAMPLE_RATE_HZ
 
 
+BASELINE_SCHEMA = 'pd-motor-scout-config-v1'
+KP015_SCHEMA = 'pd-motor-scout-kp015-config-v1'
+KP_BY_SCHEMA = {BASELINE_SCHEMA: .01, KP015_SCHEMA: .015}
+
+
 def validate_config(config):
     if not isinstance(config, dict) or set(config) != {
             'schema','mode','rate_hz','tau_s','pd','body_reference_use',
             'forward_signs','balance_validated','evidence'}:
         raise ValueError('invalid PD scout configuration fields')
-    if (config['schema'] != 'pd-motor-scout-config-v1' or
+    schema = config['schema']
+    if (not isinstance(schema, str) or schema not in KP_BY_SCHEMA or
             config['mode'] != 'student_supervised_wheels_clear_only' or
             config['body_reference_use'] != 'provisional_relative_angle_for_supervised_response_scout_only' or
             config['balance_validated'] is not False):
@@ -24,7 +30,7 @@ def validate_config(config):
     if finite_number(config['rate_hz'],'rate') != 30 or finite_number(config['tau_s'],'tau') != .1:
         raise ValueError('unapproved PD rate or filter candidate')
     gains = config['pd']
-    expected = dict(kp_duty_per_deg=.01,kd_duty_per_dps=.002,ki=0.,target_deg=0.)
+    expected = dict(kp_duty_per_deg=KP_BY_SCHEMA[schema],kd_duty_per_dps=.002,ki=0.,target_deg=0.)
     if not isinstance(gains,dict) or set(gains) != set(expected):
         raise ValueError('invalid PD gain fields')
     if any(finite_number(gains[k],k) != v for k,v in expected.items()):

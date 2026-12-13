@@ -1,0 +1,24 @@
+{
+  "schema": "pd-motor-scout-kp015-config-v1",
+  "mode": "student_supervised_wheels_clear_only",
+  "rate_hz": 30.0,
+  "tau_s": 0.1,
+  "pd": {
+    "kp_duty_per_deg": 0.015,
+    "kd_duty_per_dps": 0.002,
+    "ki": 0.0,
+    "target_deg": 0.0
+  },
+  "body_reference_use": "provisional_relative_angle_for_supervised_response_scout_only",
+  "forward_signs": {"m1": 1, "m2": 1},
+  "balance_validated": false,
+  "evidence": {
+    "gain_status": "Student approved PC preparation of Kp=0.015 after r03 logged +3.8% on both channels without a confirmed wheel response. Physical execution requires separate approval.",
+    "body_reference": "config/imu_body_pitch_preview.json",
+    "direction_records": [
+      "logs/experiments/2026-12-13-m1-data-ready-start.md",
+      "logs/experiments/2026-12-13-motor-direction-sequence.md"
+    ],
+    "scope": "Compare the proportional gain with the Kp=0.010 scout using the same provisional posture and approved limits. Wheel response, dead zone and balance remain unverified."
+  }
+}

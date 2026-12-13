@@ -110,7 +110,7 @@ class BalanceReplayTests(unittest.TestCase):
                 self.assertEqual(row["theta_accel_deg"],float(original[i]["theta_deg"]))
                 if i:self.assertAlmostEqual(row["alpha"],tau/(tau+row["dt_s"]),places=14)
         self.assertNotEqual(traces[0],traces[-1])
-        self.assertEqual(limits.MOTOR_MAX_DUTY,0)
+        self.assertEqual(limits.MOTOR_MAX_DUTY,0.10)
 
     def test_all_recurrence_and_pd_values_against_decimal(self):
         traces,_=replay_rows(self.rows,self.record,self.config)

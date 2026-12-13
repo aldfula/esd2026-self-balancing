@@ -66,7 +66,8 @@ class MDD3ATests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 input_duties(bad)
 
-    def test_current_cap_and_defaults_never_record_nonzero(self):
+    @patch.object(limits, "MOTOR_MAX_DUTY", 0.0)
+    def test_zero_cap_and_defaults_never_record_nonzero(self):
         self.assertEqual(limits.MOTOR_MAX_DUTY, 0)
         preview = self.preview()
         gate = limits.limit_motor_commands

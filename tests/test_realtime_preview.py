@@ -70,7 +70,7 @@ class RealtimePreviewTests(unittest.TestCase):
         self.assertEqual(record["final_mock_pin_duties"],dict.fromkeys(("27","17","24","23"),0))
         self.assertIs(record["actuation_enabled"],False)
         self.assertIs(record["control_ready"],False)
-        self.assertEqual(limits.MOTOR_MAX_DUTY,0)
+        self.assertEqual(limits.MOTOR_MAX_DUTY,0.10)
 
     def test_complete_capture_passes_external_timing_and_derived_checker(self):
         record,rows,text,_,_ = self.acquire()

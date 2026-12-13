@@ -10,9 +10,13 @@ import math
 # Source: AGENTS.md section 8-B. This is a cutoff, not an operating target.
 MAX_TILT_DEG = 35.0
 
-# Output is disabled until a student-approved, tested duty cap is configured.
-# The starter's 0.6 was an unverified example, not a measured motor limit.
-MOTOR_MAX_DUTY = 0.0
+# Student-approved ceiling for the first supervised, wheels-clear M1 scout.
+# This is an exploratory ceiling, not a measured motor or balancing limit.
+MOTOR_MAX_DUTY = 0.10
+MOTOR_TEST_DUTY = 0.10
+MOTOR_TEST_MAX_SECONDS = 0.30
+MOTOR_TEST_START_TILT_DEG = 5.0
+MOTOR_TEST_MAX_TILT_DEG = 10.0
 
 
 def clamp(value, low, high, name="command"):

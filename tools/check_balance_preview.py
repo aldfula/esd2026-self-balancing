@@ -38,10 +38,12 @@ def validate_rows(rows, record):
     expected = {"schema": "balance-realtime-preview-v1", "mode": "motor_disconnected_preview",
         "status": "complete", "reason": "", "rate_hz": SAMPLE_RATE_HZ,
         "sensor_rate_hz": 100.0, "axis_frame": "body_pitch_preview",
-        "motor_interface": "memory_only", "i2c_err": 0, "motor_max_duty": 0.0,
+        "motor_interface": "memory_only", "i2c_err": 0,
         "max_tilt_deg": limits.MAX_TILT_DEG}
     if not isinstance(record,dict) or not rows:
         raise ValueError("require run metadata and rows")
+    if not 0 <= finite_number(record.get("motor_max_duty"), "recorded duty cap") <= 1:
+        raise ValueError("invalid recorded duty cap")
     for name,value in expected.items():
         if record.get(name) != value:
             raise ValueError(f"run record {name} mismatch")

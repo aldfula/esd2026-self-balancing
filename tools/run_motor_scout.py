@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Student-operated, one-run M1-positive scout. Import/help never touch devices.
+
+Requires wheels clear, fixed support, fuse, battery protection, reachable power
+cutoff and exclusive local pigpio use. Software acknowledgements are not wheel
+motion or physical stop measurements. No direction/duty/duration override exists.
+"""
+
+import argparse
+from copy import deepcopy
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
+
+from hw import limits
+from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
+from src.sensing.complementary import finite_number
+from src.sensing.imu_calib import (CORRECTED_FIELDS, apply_body_pitch, apply_gyro_bias,
+    load_body_pitch, load_gyro_bias, validate_body_pitch, validate_gyro_bias)
+from src.sensing.mpu6050 import MPU6050, SAMPLE_RATE_HZ
+from tools.collect_imu import CSVWriter, FIELDS as SENSOR_FIELDS
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE_S = 1.0
+POST_S = 1.0
+FIELDS = SENSOR_FIELDS + CORRECTED_FIELDS + (
+    "phase", "command_t", "wave_end_bound_s", "compute_s")
+
+
+def trial_limits():
+    return {name: finite_number(getattr(limits, name), name) for name in (
+        "MOTOR_MAX_DUTY", "MOTOR_TEST_DUTY", "MOTOR_TEST_MAX_SECONDS",
+        "MOTOR_TEST_START_TILT_DEG", "MOTOR_TEST_MAX_TILT_DEG", "MAX_TILT_DEG")}
+
+
+def validate_setup(bias, body, config):
+    bias, body = validate_gyro_bias(bias), validate_body_pitch(body)
+    if bias["schema"] != "mpu6050-gyro-bias-v1" or bias["bias_dps"] != body["gyro_bias_dps"]:
+        raise ValueError("require matching adopted gyro/body calibration")
+    if tuple(config["channels"][c][k] for c in ("m1", "m2")
+             for k in ("a_bcm", "b_bcm")) != (27, 17, 24, 23) or config["pwm_hz"] != 1000:
+        raise ValueError("require the approved wiring and PWM setting")
+    values = trial_limits()
+    if (not 0 < values["MOTOR_TEST_DUTY"] <= values["MOTOR_MAX_DUTY"] <= 0.10 or
+            not 2*command_deadline_s() < values["MOTOR_TEST_MAX_SECONDS"] <= 0.30 or
+            not 0 < values["MOTOR_TEST_START_TILT_DEG"] <= 5 or
+            not values["MOTOR_TEST_START_TILT_DEG"] <= values["MOTOR_TEST_MAX_TILT_DEG"] <= 10 or
+            values["MOTOR_TEST_MAX_TILT_DEG"] > values["MAX_TILT_DEG"]):
+        raise ValueError("trial limits exceed the approved scout")
+    return bias, body, values
+
+
+def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
+              confirm, clock=time.monotonic, sleep=time.sleep, metadata=None):
+    """Dependency-injected acquisition; tests supply FakePi and fake I2C only."""
+    bias, body, caps = validate_setup(bias, body, config)
+    if finite_number(vbat, "pre-run battery voltage") <= 0:
+        raise ValueError("positive manual pre-run voltage is required")
+    duration = caps["MOTOR_TEST_MAX_SECONDS"]
+    seconds = BASELINE_S + duration + POST_S
+    target = round(seconds*SAMPLE_RATE_HZ)
+    record = metadata if metadata is not None else {}
+    record.update(schema="m1-single-scout-v1", status="running", reason="",
+        rate_hz=SAMPLE_RATE_HZ, sensor_rate_hz=100.0, seconds=seconds,
+        target_samples=target, samples=0, i2c_err=0, control_ticks=0,
+        baseline_s=BASELINE_S, post_s=POST_S, limits=caps,
+        command_kind="daemon_ack_not_physical_measurement", motor_interface="pigpio_one_shot_wave",
+        physical_verdict="pending_student_observation", control_ready=False,
+        vbat=vbat, vbat_source="manual_pre_run", wiring=deepcopy(config),
+        gyro_bias=deepcopy(bias), body_pitch=deepcopy(body), nonzero_commands=0,
+        wave_window_s=command_deadline_s(), prepared_under_isolation=False,
+        student_arm_confirmed=False, stop_errors=[])
+    writer = CSVWriter(stream, diagnostics=True, fields=FIELDS)
+    driver = None
+    times = []
+    previous = None
+    try:
+        record["registers_start"] = sensor.configure(sleep=sleep)
+        # Validate the real sensor before constructing any GPIO connection.
+        before = clock()
+        probe = apply_body_pitch(apply_gyro_bias(sensor.read(), bias), body)
+        if clock()-before >= command_deadline_s() or abs(probe["theta_deg"]) > caps["MOTOR_TEST_START_TILT_DEG"]:
+            raise ValueError("initial sensor/starting angle gate rejected setup")
+        driver = driver_factory()
+        record["prepared_under_isolation"] = True
+        record["driver_start"] = driver.snapshot()
+        if confirm() is not True:
+            raise ValueError("student declined the single M1-positive arm")
+        record["student_arm_confirmed"] = True
+        start = clock()
+        deadline = start + BASELINE_S + duration
+        # Reserve both the driver's sample-to-send budget and finite wave tail.
+        last_sample = deadline - 2*command_deadline_s()
+        drive_finished = False
+        for tick in range(target):
+            delay = start + tick/SAMPLE_RATE_HZ - clock()
+            if delay > 0:
+                sleep(delay)
+            before = clock()
+            row = dict(tick=tick, vbat=vbat, i2c_err=record["i2c_err"], valid=1,
+                error="", u_l=0.0, u_r=0.0, command_t="", wave_end_bound_s="")
+            try:
+                try:
+                    sample = sensor.read()
+                except OSError:
+                    record["i2c_err"] += 1
+                    raise
+                acquired = clock()
+                t = acquired-start
+                row.update(apply_body_pitch(apply_gyro_bias(sample, bias), body),
+                           t=t, read_s=acquired-before)
+                if (not 0 <= row["read_s"] < command_deadline_s() or
+                        not 0 <= t < seconds or
+                        (previous is None and t >= command_deadline_s()) or
+                        (previous is not None and not 0 < acquired-previous < command_deadline_s())):
+                    raise ValueError("sensor/host timing violation")
+                theta = finite_number(row["theta_deg"], "relative pitch")
+                if abs(theta) > caps["MOTOR_TEST_MAX_TILT_DEG"]:
+                    raise ValueError("scout tilt cutoff exceeded")
+                if t < BASELINE_S:
+                    row["phase"] = "baseline"
+                    if abs(theta) > caps["MOTOR_TEST_START_TILT_DEG"]:
+                        raise ValueError("baseline starting angle outside limit")
+                elif not drive_finished and acquired < last_sample:
+                    row["phase"] = "drive"
+                    if not driver.armed:
+                        if abs(theta) > caps["MOTOR_TEST_START_TILT_DEG"]:
+                            raise ValueError("starting angle outside limit")
+                        driver.arm(student_present=True)
+                    state = driver.update(caps["MOTOR_TEST_DUTY"], 0.0, theta,
+                                          sample_time_s=acquired, sensor_ok=True)
+                    sent = clock()
+                    if (tuple(state["last_limited"]) != (caps["MOTOR_TEST_DUTY"], 0.0) or
+                            tuple(state["last_quantized"]) != (caps["MOTOR_TEST_DUTY"], 0.0) or
+                            sent + command_deadline_s() > deadline):
+                        raise ValueError("command gate or total waveform budget violation")
+                    row.update(u_l=state["last_quantized"][0], u_r=state["last_quantized"][1],
+                               command_t=sent-start, wave_end_bound_s=sent-start+command_deadline_s())
+                    record["nonzero_commands"] += 1
+                else:
+                    row["phase"] = "post"
+                    if not drive_finished:
+                        driver.disarm()
+                        drive_finished = True
+                finished = clock()
+                row["compute_s"] = finished-acquired
+                if (not 0 <= row["compute_s"] or finished-before >= command_deadline_s() or
+                        finished-start >= seconds):
+                    raise ValueError("processing deadline violation")
+                previous = acquired
+                times.append(t)
+                record["control_ticks"] += 1
+            except Exception as exc:
+                # Stop before handing an error row to the writer.
+                try:
+                    driver.disarm()
+                except Exception as stop_exc:
+                    record["stop_errors"].append(str(stop_exc))
+                row.setdefault("t", clock()-start)
+                row.update(valid=0, i2c_err=record["i2c_err"], error=f"{type(exc).__name__}: {exc}")
+            writer.put(row)
+            if row["valid"] != 1:
+                raise ValueError(row["error"])
+        if not drive_finished or record["nonzero_commands"] == 0:
+            raise ValueError("nonzero M1 path did not execute")
+        record["registers_end"] = sensor.verify_settings()
+        record["status"] = "complete"
+    except KeyboardInterrupt:
+        record.update(status="void", reason="interrupted by student")
+    except Exception as exc:
+        record.update(status="void", reason=f"{type(exc).__name__}: {exc}")
+    finally:
+        if driver is not None:
+            try:
+                driver.close()
+            except Exception as exc:
+                record["stop_errors"].append(str(exc))
+                record.update(status="void", reason="stop command not confirmed")
+            record["driver_end"] = driver.snapshot()
+        try:
+            writer.close()
+        except Exception as exc:
+            record.update(status="void", reason=f"CSV writer: {exc}")
+        gaps = [b-a for a,b in zip(times, times[1:])]
+        record.update(samples=writer.rows, writer_diagnostics=writer.report(),
+            mean_dt_s=statistics.fmean(gaps) if gaps else None,
+            max_dt_s=max(gaps) if gaps else None)
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--vbat", type=float, required=True)
+    parser.add_argument("--student-present", action="store_true")
+    args = parser.parse_args()
+    try:
+        if not args.student_present:
+            raise ValueError("explicit --student-present required")
+        if args.output.suffix != ".csv" or finite_number(args.vbat, "vbat") <= 0:
+            raise ValueError("require .csv output and positive pre-run voltage")
+        sidecar = Path(str(args.output)+".json")
+        if any(p.exists() or p.is_symlink() for p in (args.output, sidecar)):
+            raise ValueError("output pair already exists; never overwrite")
+        bias = load_gyro_bias(ROOT/"config/imu_gyro_bias.json")
+        body = load_body_pitch(ROOT/"config/imu_body_pitch_preview.json")
+        config = load_gpio_config(ROOT/"config/mdd3a_gpio.json")
+        validate_setup(bias, body, config)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        parser.error(str(exc))
+    print("Motor supply MUST be isolated. Wheels clear, body fixed, fuse/battery protection, "
+          "reachable power cutoff, exclusive daemon use and no other motor program required.")
+    if input("Confirm all setup conditions; type SETUP_ISOLATED: ") != "SETUP_ISOLATED":
+        print("CANCELLED: no devices opened")
+        return 1
+    def confirm():
+        print("Inputs requested Low and driver disarmed. Connect motor supply while wheels "
+              "remain clear. Only M1 electrical +10%, <=0.3s. Cut power on unexpected motion.")
+        return input("Ready beside cutoff; type M1_PLUS_ONCE: ") == "M1_PLUS_ONCE"
+    record = dict(started_at=datetime.now().astimezone().isoformat())
+    try:
+        from smbus2 import SMBus
+        record["code_base_commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        record["code_working_tree_modified"] = bool(subprocess.check_output(
+            ["git", "status", "--porcelain", "--", "hw", "src/sensing", "tools/run_motor_scout.py",
+             "tools/check_motor_scout.py", "config"], cwd=ROOT, text=True).strip())
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("x", newline="") as stream, sidecar.open("x") as meta:
+            json.dump(record, meta, indent=2); meta.flush()
+            try:
+                with SMBus(1) as bus:
+                    run_trial(MPU6050(bus), stream, bias=bias, body=body, config=config,
+                        vbat=args.vbat, confirm=confirm, metadata=record,
+                        driver_factory=lambda: MDD3AGPIO(config, student_present=True))
+            except Exception as exc:
+                record.update(status="void", reason=f"{type(exc).__name__}: {exc}")
+            meta.seek(0); json.dump(record, meta, indent=2, allow_nan=False)
+            meta.write("\n"); meta.truncate()
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"VOID: {exc}", file=sys.stderr)
+        return 1
+    print(f"{record['status'].upper()}: {args.output} samples={record.get('samples', 0)} "
+          "PHYSICAL_MOTION_AND_STOP_PENDING_STUDENT")
+    print("Disconnect motor supply. Report actual wheel/direction/stop; do not increase or repeat automatically.")
+    return 0 if record["status"] == "complete" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

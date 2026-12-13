@@ -221,7 +221,8 @@ class GPIOTests(unittest.TestCase):
         path.write_text('{"mode":"a","mode":"b"}')
         with self.assertRaisesRegex(ValueError,'duplicate'):load_gpio_config(path)
 
-    def test_current_zero_cap_and_disarmed_updates_never_transmit(self):
+    @patch.object(limits,'MOTOR_MAX_DUTY',0.0)
+    def test_zero_cap_and_disarmed_updates_never_transmit(self):
         driver,pi,_=self.driver()
         self.assertEqual(limits.MOTOR_MAX_DUTY,0)
         with self.assertRaisesRegex(ValueError,'cap is not enabled'):

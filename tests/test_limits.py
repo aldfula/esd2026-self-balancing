@@ -12,8 +12,15 @@ class LimitsTests(unittest.TestCase):
                                           sensor_ok=kwargs.get('sensor_ok', True),
                                           enabled=kwargs.get('enabled', True))
 
-    def test_default_configuration_disables_both_motors(self):
+    @patch.object(limits, 'MOTOR_MAX_DUTY', 0.0)
+    def test_zero_configuration_disables_both_motors(self):
         self.assertEqual(self.commands(), (0.0, 0.0, True))
+
+    def test_approved_cap_still_requires_explicit_enable(self):
+        self.assertEqual(limits.MOTOR_MAX_DUTY, 0.10)
+        self.assertEqual(limits.limit_motor_commands(1, 1, 0, sensor_ok=True),
+                         (0.0, 0.0, True))
+        self.assertEqual(self.commands(1, -1), (0.10, -0.10, False))
 
     @patch.object(limits, 'MOTOR_MAX_DUTY', 0.2)  # Test fixture, not a hardware recommendation.
     def test_direction_and_independent_saturation(self):

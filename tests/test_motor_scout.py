@@ -1,0 +1,231 @@
+"""One-scout safety checks using a fake IMU, clock and GPIO daemon exclusively."""
+
+from copy import deepcopy
+import csv
+import io
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from hw import limits
+from hw.mdd3a_gpio import MDD3AGPIO, load_gpio_config
+from src.sensing.imu_calib import convert_sample, load_body_pitch, load_gyro_bias
+from src.sensing.mpu6050 import REGISTERS
+from tools import run_motor_scout as scout
+from tools.check_motor_scout import check_capture, validate_rows
+from test_mdd3a_gpio import Clock, FakePi, audit_wave
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Sensor:
+    def __init__(self, pi, body, fault=None, fault_tick=34, angle=0):
+        self.pi, self.body, self.fault = pi, body, fault
+        self.reads = 0
+        self.fault_tick = fault_tick
+        self.angle = angle
+        self.regs = {k: v for k, (_, v) in REGISTERS.items()}
+        self.regs["WHO_AM_I"] = 0x68
+
+    def configure(self, **kwargs):
+        if self.fault == "settings":
+            raise ValueError("injected configuration failure")
+        return dict(self.regs)
+
+    def verify_settings(self):
+        return dict(self.regs)
+
+    def read(self):
+        tick = self.reads
+        self.reads += 1
+        self.pi.advance_us(1000)
+        angle = self.angle
+        if tick == self.fault_tick:
+            if self.fault == "i2c":
+                raise OSError("injected I2C failure")
+            if self.fault == "interrupt":
+                raise KeyboardInterrupt
+            if self.fault == "late":
+                self.pi.advance_us(60000)
+            if self.fault == "tilt":
+                angle = 11
+        # Independent Rodrigues rotation of the recorded up vector about pitch.
+        up = [self.body["up_reference_sensor"][a] for a in "xyz"]
+        axis = [self.body["pitch_axis_sensor"][a] for a in "xyz"]
+        cross = [axis[1]*up[2]-axis[2]*up[1], axis[2]*up[0]-axis[0]*up[2],
+                 axis[0]*up[1]-axis[1]*up[0]]
+        r = math.radians(-angle)
+        accel = [round(16384*(a*math.cos(r)+c*math.sin(r))) for a,c in zip(up,cross)]
+        return convert_sample(struct.pack(">7h", *accel, 0, -159, 189, -290))
+
+
+class ScoutTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config = load_gpio_config(ROOT/"config/mdd3a_gpio.json")
+        self.bias = load_gyro_bias(ROOT/"config/imu_gyro_bias.json")
+        self.body = load_body_pitch(ROOT/"config/imu_body_pitch_preview.json")
+        self.lock = str(Path(self.temp.name)/"gpio.lock")
+
+    def acquire(self, *, fault=None, angle=0, confirm=True, pi_failure=None, queue_fail=False):
+        clock = Clock()
+        pi = FakePi(clock)
+        sensor = Sensor(pi, self.body, fault=fault, angle=angle)
+        stream = io.StringIO(newline="")
+        made = []
+        def factory():
+            driver = MDD3AGPIO(self.config, student_present=True, pi=pi, clock=clock, lock_path=self.lock)
+            made.append(driver)
+            if pi_failure:
+                pi.failures.update(pi_failure)
+            return driver
+        def sleep(delay):
+            pi.advance_us(round(delay*1e6))
+            time.sleep(0)
+        original = scout.CSVWriter.put
+        def put(writer, row):
+            if queue_fail and row["tick"] == 34:
+                raise OSError("injected full logging queue")
+            return original(writer, row)
+        with patch.object(scout.CSVWriter, "put", put):
+            record = scout.run_trial(sensor, stream, bias=self.bias, body=self.body,
+                config=self.config, vbat=11.4, driver_factory=factory,
+                confirm=lambda: confirm, clock=clock, sleep=sleep)
+        rows = list(csv.DictReader(io.StringIO(stream.getvalue())))
+        return record, rows, pi, sensor, made, stream.getvalue()
+
+    def store(self, record, text):
+        path = Path(self.temp.name)/"scout.csv"
+        path.write_text(text)
+        Path(str(path)+".json").write_text(json.dumps(record))
+        return path
+
+    def test_checker_positive_controls_detect_known_unsafe_commands_and_forged_evidence(self):
+        record, rows, _, _, _, _ = self.acquire()
+        active = next(i for i, row in enumerate(rows) if row["phase"] == "drive")
+        for field, value in (("u_r", "0.1"), ("u_l", "0.2"),
+                             ("wave_end_bound_s", "1.31"), ("command_t", "0.9"),
+                             ("theta_deg", "0.5"), ("gy_corrected_dps", "999")):
+            bad = deepcopy(rows); bad[active][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate_rows(bad, record)
+        for field, value in (("nonzero_commands", 0), ("student_arm_confirmed", False),
+                             ("physical_verdict", "passed")):
+            bad = deepcopy(record); bad[field] = value
+            with self.assertRaises(ValueError):
+                validate_rows(rows, bad)
+        bad = deepcopy(record); bad["driver_end"]["zero_command_confirmed"] = False
+        with self.assertRaises(ValueError):
+            validate_rows(rows, bad)
+
+    def test_full_api_path_single_burst_wave_oracle_and_external_checker(self):
+        record, rows, pi, sensor, drivers, text = self.acquire()
+        self.assertEqual(record["status"], "complete", record)
+        self.assertEqual((len(rows), sensor.reads), (69, 70))
+        result = check_capture(self.store(record, text))
+        self.assertGreater(result["nonzero_commands"], 0)
+        self.assertEqual(result["nonzero_commands"], len(pi.sent))
+        self.assertLessEqual(result["command_span_bound_s"], .3)
+        self.assertTrue(drivers[0].closed)
+        self.assertFalse(any(pi.state.values()))
+        self.assertEqual(result["physical_verdict"], "pending_student_observation")
+        for wave in pi.sent:
+            high = audit_wave(wave, .1, 0)
+            self.assertEqual(high, {27: 5000, 17: 0, 24: 0, 23: 0})
+        run = subprocess.run([sys.executable, "-B", "-m", "tools.check_motor_scout",
+                              str(Path(self.temp.name)/"scout.csv")], cwd=ROOT,
+                             text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
+        self.assertIn("PHYSICAL_MOTION_AND_STOP_PENDING_STUDENT", run.stdout)
+
+    def test_unapproved_start_angle_or_settings_never_construct_gpio(self):
+        for options in ({"angle": 6}, {"fault": "settings"}):
+            record, rows, pi, _, drivers, _ = self.acquire(**options)
+            self.assertEqual(record["status"], "void")
+            self.assertFalse(drivers)
+            self.assertFalse(pi.calls)
+            self.assertFalse(rows)
+
+    def test_declined_arm_closes_zero_without_wave(self):
+        record, rows, pi, _, drivers, _ = self.acquire(confirm=False)
+        self.assertEqual(record["status"], "void")
+        self.assertFalse(pi.sent)
+        self.assertFalse(rows)
+        self.assertTrue(drivers[0].closed)
+
+    def test_first_i2c_tilt_and_late_fault_stop_without_another_wave(self):
+        for fault in ("i2c", "tilt", "late"):
+            record, rows, pi, sensor, drivers, _ = self.acquire(fault=fault)
+            self.assertEqual(record["status"], "void", record)
+            self.assertEqual(sensor.reads, 35)
+            self.assertEqual(rows[-1]["valid"], "0")
+            self.assertEqual(record["i2c_err"], int(fault == "i2c"))
+            self.assertEqual(len(pi.sent), record["nonzero_commands"])
+            self.assertFalse(any(pi.state.values()))
+            self.assertTrue(drivers[0].closed)
+
+    def test_interrupt_or_queue_failure_stops_immediately_and_preserves_earlier_rows(self):
+        for options in ({"fault": "interrupt"}, {"queue_fail": True}):
+            record, rows, pi, sensor, drivers, _ = self.acquire(**options)
+            self.assertEqual(record["status"], "void")
+            self.assertEqual(len(rows), 34 if options.get("queue_fail") else 33)
+            self.assertFalse(any(pi.state.values()))
+            self.assertTrue(drivers[0].closed)
+
+    def test_transport_or_final_stop_failure_never_claims_completion(self):
+        for failures in ({"wave_send_once": -5}, {"write": lambda pin, value: -5 if pin == 27 else None}):
+            record, _, _, _, drivers, _ = self.acquire(pi_failure=failures)
+            self.assertEqual(record["status"], "void")
+            self.assertTrue(drivers[0].closed)
+        self.assertFalse(record["driver_end"]["zero_command_confirmed"])
+
+    def test_limits_and_calibration_reject_before_any_device(self):
+        for name, value in (("MOTOR_MAX_DUTY", .11), ("MOTOR_TEST_DUTY", .2),
+                            ("MOTOR_TEST_MAX_SECONDS", .31), ("MOTOR_TEST_MAX_TILT_DEG", 11)):
+            with patch.object(limits, name, value), self.assertRaises(ValueError):
+                scout.validate_setup(self.bias, self.body, self.config)
+        wrong = deepcopy(self.body); wrong["gyro_bias_dps"]["x"] += .1
+        with self.assertRaises(ValueError):
+            scout.validate_setup(self.bias, wrong, self.config)
+
+    def test_import_help_presence_and_existing_file_guards_never_connect(self):
+        run = subprocess.run([sys.executable, "-B", "-c",
+            "import sys; import tools.run_motor_scout; assert 'pigpio' not in sys.modules; "
+            "assert 'smbus2' not in sys.modules"], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        help_run = subprocess.run([sys.executable, "-B", "-m", "tools.run_motor_scout", "--help"],
+                                  cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(help_run.returncode, 0)
+        path = Path(self.temp.name)/"existing.csv"
+        path.write_text("preserve original")
+        for flags in ([], ["--student-present"]):
+            run = subprocess.run([sys.executable, "-B", "-m", "tools.run_motor_scout",
+                "--output", str(path), "--vbat", "11.4", *flags], cwd=ROOT,
+                text=True, capture_output=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(path.read_text(), "preserve original")
+            self.assertFalse(Path(str(path)+".json").exists())
+
+    def test_timing_header_and_snapshot_positive_controls_fail_external_checker(self):
+        record, rows, _, _, _, text = self.acquire()
+        path = self.store(record, text)
+        lines = text.splitlines()
+        lines[1] = lines[1].replace(rows[0]["t"], "0.2", 1)
+        path.write_text("\n".join(lines)+"\n")
+        with self.assertRaisesRegex(ValueError, "integrity"):
+            check_capture(path)
+        path.write_text(text.replace("tick,", "t,", 1))
+        with self.assertRaises(ValueError):
+            check_capture(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

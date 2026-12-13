@@ -137,7 +137,8 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
         if not single_start_confirmed and confirm() is not True:
             raise ValueError("student declined the single M1-positive arm")
         record["student_arm_confirmed"] = True
-        start = clock()
+        # The probe consumed DATA_RDY; schedule a new epoch for the next sample.
+        start = clock() + 1/SAMPLE_RATE_HZ
         deadline = start + BASELINE_S + duration
         # Reserve both the driver's sample-to-send budget and finite wave tail.
         last_sample = deadline - 2*command_deadline_s()

@@ -61,3 +61,39 @@
 앞서 승인한 r04/r05 기록을 포함해 변경 6파일의 완성 범위를 제시하고 별도 단일 commit·origin/main push 승인을 기다림. 현재 staging·commit·push하지 않음. 실제 일괄 시험의 실행 계획/승인과 Pi 동기화·부팅 관찰·직전 전압은 후속 단계임. powered 상태에서 배선을 바꾸지 않으며 기존 r01~r05와 진단 원본을 보존함.
 
 **출판 승인 반영**: 2026-12-13 22:57 (`date` 실측)임. tools/run_motor_sequence.py·tools/check_motor_sequence.py·tests/test_motor_sequence.py·본 기록·logs/experiments/2026-12-13-m1-data-ready-start.md·docs/ai-usage.md의 정확한 6파일, 예정 메시지 `hw: add supervised three-direction motor sequence`, 저장소 aldfula/esd2026-self-balancing의 origin/main을 제시한 뒤 학생의 별도 「ㄱㄱ」로 이 6파일만 단일 commit·push하는 범위를 승인받음. 앞 출판 승인 대기는 해소함. 실제 완료는 이후 원격 SHA 일치·clean으로 확인함. 신규 코드/기록 세부 검토 완료나 실물 일괄 시험 승인으로 확대하지 않음.
+
+## Pi 일괄 탐색 r01 학생 전달 결과
+
+**결과 작성**: 2026-12-13 23:13 (`date` 실측)임. 위 사전등재/PC 결과와 작성 당시 상태를 보존함. 승인한 6파일을 a7e7cbfe5d73fbd1b7ba9ce5dcf7523414fd40ab로 출판하고 원격 SHA 일치·clean을 확인함. 에이전트가 Pi 동기화·전체 전원 OFF/배선 유지 재부팅·부팅 관찰·새 전압·고정 세 구간의 목표/단계/검증을 보고하고 학생의 별도 「승인」을 받음. 학생이 위 SHA의 SYNC_OK와 부팅 중 무동작을 보고한 뒤 장치 옆에서 실행함. 시작 확인 뒤 중간 입력/구간별 재부팅을 요구하지 않았음.
+
+원본 경로는 logs/motor-direction-sequence-r01.csv와 .csv.json임. 아래는 학생이 전달한 콘솔/검사기 출력 및 직접 관찰 기준임. 원본 CSV/JSON은 아직 수령하지 않았고 PC에서 raw 기반 독립 재계산은 수행하지 않음. Pi의 기존 모든 로그와 이번 원본을 보존함.
+
+| 항목 | 학생 전달값 | 판정 |
+|---|---:|---|
+| status / reason / RUN_EXIT | complete / 빈 값 / 0 | 정상 완료함 |
+| schema / failed_stage | motor-direction-sequence-v1 / None | 세 구간 완료함 |
+| 직전 수동 전압 | 11.28 V | 런 전체의 직전 값이며 실시간 전압이 아님 |
+| 초기 상대각 | 0.148249° | 시작 ±5° PASS임 |
+| 초기 읽기·보정 | 4.231023 ms | 50 ms 미만 PASS임 |
+| 샘플 / 정상 control tick | 687 / 687 | 목표와 일치함 |
+| 비영 명령 | 18회·구간별 [6,6,6] | 각 구간의 비영 경로를 실행함 |
+| 평균 Δt | 0.03333160283381922 s | 33.331603 ms임 |
+| 최대 Δt | 0.044804643000020405 s | 50 ms 미만임 |
+| 정지 간격 1 | 10.098790612000016 s | 10초 이상임 |
+| 정지 간격 2 | 10.098328444999993 s | 10초 이상임 |
+| Pi 검사기 | SOFTWARE_PASS·687행·10,379필드 | 전달 출력 기준 PASS임 |
+| stop_errors | [] | 기록된 종료 오류 없음임 |
+
+| 구간 | 명령 (M1,M2) | 비영 명령 | start_t [s] | stop_t [s] | 움직인 바퀴·방향·정지 (학생 관찰) |
+|---|---|---:|---:|---:|---|
+| M1− | (-0.1,0.0) | 6회 | 1.0048689236666632 | 1.2059259676666443 | 좌·후진·정지함 |
+| M2+ | (0.0,+0.1) | 6회 | 11.30471657966666 | 11.505915810666693 | 우·전진·정지함 |
+| M2− | (0.0,-0.1) | 6회 | 21.604244255666686 | 21.806047524666667 | 우·후진·정지함 |
+
+start_t는 첫 구동 판정에 사용한 센서 취득 상대시각이고 stop_t는 disarm 명령 응답 뒤의 상대시각임. 바퀴의 물리적 회전 시작/정지 시간을 측정한 값이 아님. 각 stage status=complete임. 최종 driver snapshot은 daemon_version=79·armed=False·fault_latched=False·closed=True·zero_command_confirmed=True·last_limited/last_quantized=(0,0)·stop_errors=[]임. stop_confirmation_kind=daemon_command_ack_only와 robot_forward_verified=False·control_ready=False를 유지함. 물리 정지는 학생의 별도 관찰로 확인함.
+
+**판정**: 이번 조건에서 M1−/M2+/M2−의 소프트웨어 검사와 움직인 바퀴·회전 방향·구간 종료 후 정지 관찰을 모두 충족해 탐색 PASS임. 앞선 r05의 M1+→왼쪽 전진/정지와 함께 두 채널의 +명령은 각각 전진 방향, −명령은 각각 후진 방향이라는 해당 조건의 관찰을 확보함. 각 방향은 탐색 1회이며 비영 갱신 명령 6회를 독립 반복 6회로 계산하지 않음. 속도/데드존 곡선·양 모터 동시 동작·물리 정지 지연·부팅 GPIO 파형·균형 제어 성능·n≥3 확증을 측정한 것으로 확대하지 않음.
+
+**결과 기록 승인**: 에이전트가 수치 표와 세 방향 탐색 PASS·원본 미수령 범위를 먼저 보고한 뒤 학생이 「반영」으로 이번 결과의 실험/AI 사용 기록 반영을 승인함. 승인 반영 시각은 위 작성 시각이며 실제 입력 수신 시각은 추정하지 않음. 이번 결과 문서 2파일의 commit/push·후속 구동 단계는 별도 승인 대상임. 코드/설정/한계/부팅 구성은 수정하지 않음.
+
+**결과 문서 출판 승인 반영**: 2026-12-13 23:15 (`date` 실측)임. 완성한 본 기록·docs/ai-usage.md의 정확한 2파일, 예정 메시지 `exp: record observed three-direction motor scout`, 저장소 aldfula/esd2026-self-balancing의 origin/main을 제시한 뒤 학생의 별도 「승인」으로 이 2파일만 단일 commit·push하는 범위를 승인받음. 앞 결과 문서 출판 승인 대기는 해소함. 실제 완료는 이후 원격 SHA 일치·clean으로 확인함. 원본 수령/독립 재계산·신규 기록 세부 검토 완료·후속 실험 승인은 별도임.

@@ -1,0 +1,10 @@
+{
+  "schema": "mdd3a-pigpio-wave-v1",
+  "mode": "student_supervised_only",
+  "pin_numbering": "BCM",
+  "channels": {
+    "m1": {"a_bcm": 27, "b_bcm": 17, "student_label": "left_from_front"},
+    "m2": {"a_bcm": 24, "b_bcm": 23, "student_label": "right_from_front"}
+  },
+  "pwm_hz": 1000
+}

@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Student-operated, wheels-clear, one-window PD response scout.
+
+Import/help are inert. This tool does not demonstrate free balancing or adopt
+the provisional body frame as a measured balance point. No gain overrides.
+"""
+
+import argparse
+from copy import deepcopy
+from datetime import datetime
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
+
+from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
+from src.control.pd_motor_scout import PDScout, load_config, validate_config
+from src.sensing.complementary import finite_number
+from src.sensing.imu_calib import apply_body_pitch, apply_gyro_bias, load_body_pitch, load_gyro_bias
+from src.sensing.mpu6050 import MPU6050, SAMPLE_RATE_HZ
+from tools.collect_imu import CSVWriter
+from tools.run_motor_scout import ROOT, FIELDS as SCOUT_FIELDS, PREPARATION_SECONDS, validate_setup
+from tools.run_motor_sequence import require_stop
+
+PD_FIELDS = ('theta_filtered_deg','dt_s','alpha','p_term','d_term','u_request','u_limited','saturated')
+FIELDS = SCOUT_FIELDS+PD_FIELDS
+
+
+def validate_pd_setup(bias,body,wiring,config):
+    bias,body,caps=validate_setup(bias,body,wiring)
+    config=validate_config(config)
+    if caps != dict(MOTOR_MAX_DUTY=.1,MOTOR_TEST_DUTY=.1,MOTOR_TEST_MAX_SECONDS=.3,
+            MOTOR_TEST_START_TILT_DEG=5.,MOTOR_TEST_MAX_TILT_DEG=10.,MAX_TILT_DEG=35.):
+        raise ValueError('require the approved PD scout limit snapshot')
+    return bias,body,caps,config
+
+
+def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
+              pd_confirmed=False,cold_boot_no_motion_reported=False,
+              clock=time.monotonic,sleep=time.sleep,notify=print,metadata=None):
+    bias,body,caps,config=validate_pd_setup(bias,body,wiring,config)
+    if pd_confirmed is not True or cold_boot_no_motion_reported is not True:
+        raise ValueError('explicit PD scout authorization and boot observation required')
+    if finite_number(vbat,'pre-run voltage') <= 0:
+        raise ValueError('positive manual voltage required')
+    runtime=PDScout(bias,body,config,caps)
+    record=metadata if metadata is not None else {}
+    record.update(schema='pd-motor-scout-v1',mode='supervised_pd_response_scout',
+        status='running',reason='',pd_confirmed=True,control_ready=False,balance_validated=False,
+        power_sequence='cold_boot_connected',cold_boot_no_motion_reported=True,
+        boot_observation_source='student_report',boot_observation_scope='before_program_only',
+        boot_gpio_waveform_measured=False,pre_program_output_limit_verified=False,
+        prepared_under_isolation=False,start_authorization_kind='student_pd_confirmation_before_preparation',
+        preparation_seconds=PREPARATION_SECONDS,preparation_completed=False,preparation_elapsed_s=None,
+        rate_hz=SAMPLE_RATE_HZ,sensor_rate_hz=100.,seconds=2.+caps['MOTOR_TEST_MAX_SECONDS'],
+        target_samples=round((2.+caps['MOTOR_TEST_MAX_SECONDS'])*SAMPLE_RATE_HZ),samples=0,
+        baseline_s=1.,post_s=1.,control_ticks=0,pd_ticks=0,drive_updates=0,nonzero_commands=0,
+        applied_command_changes=0,i2c_err=0,limits=caps,controller_config=deepcopy(config),
+        gyro_bias=deepcopy(bias),body_pitch=deepcopy(body),wiring=deepcopy(wiring),
+        vbat=vbat,vbat_source='manual_pre_run',motor_interface='pigpio_one_shot_wave',
+        command_kind='daemon_ack_not_physical_measurement',wave_window_s=command_deadline_s(),
+        physical_verdict='pending_student_observation',stop_errors=[])
+    writer=CSVWriter(stream,diagnostics=True,fields=FIELDS)
+    driver=None
+    times=[]
+    previous=None
+    applied=(0.,0.)
+
+    def read():
+        try:return sensor.read()
+        except OSError:
+            record['i2c_err']+=1
+            raise
+
+    try:
+        driver=driver_factory()
+        record['driver_start']=driver.snapshot()
+        require_stop(record['driver_start'],closed=False)
+        record['registers_start']=sensor.configure(sleep=sleep)
+        prepared=clock()
+        try:
+            for remaining in range(PREPARATION_SECONDS,0,-1):
+                notify(f'READY_IN: {remaining}')
+                sleep(1.)
+        finally:
+            record['preparation_elapsed_s']=finite_number(clock()-prepared,'preparation time')
+        if record['preparation_elapsed_s'] < PREPARATION_SECONDS:
+            raise ValueError('preparation interval was not completed')
+        record['preparation_completed']=True
+        before=clock()
+        probe=apply_body_pitch(apply_gyro_bias(read(),bias),body)
+        elapsed=clock()-before
+        angle_ok=abs(probe['theta_deg']) <= caps['MOTOR_TEST_START_TILT_DEG']
+        time_ok=0 <= elapsed < command_deadline_s()
+        record['initial_probe']=dict(sample=deepcopy(probe),read_convert_s=elapsed,
+            angle_gate='PASS' if angle_ok else 'FAIL',timing_gate='PASS' if time_ok else 'FAIL')
+        if not angle_ok or not time_ok:
+            raise ValueError(f"initial gate rejected: theta_deg={probe['theta_deg']:.6f}, "
+                             f'read_convert_ms={1000*elapsed:.6f}')
+        epoch=clock()+1/SAMPLE_RATE_HZ
+        end=epoch+1.+caps['MOTOR_TEST_MAX_SECONDS']
+        last_sample=end-2*command_deadline_s()
+        finished_drive=False
+        for tick in range(record['target_samples']):
+            delay=epoch+tick/SAMPLE_RATE_HZ-clock()
+            if delay>0:sleep(delay)
+            before=clock()
+            row=dict(tick=tick,vbat=vbat,i2c_err=record['i2c_err'],valid=1,error='',
+                     u_l=0.,u_r=0.,command_t='',wave_end_bound_s='')
+            try:
+                sample=read()
+                acquired=clock()
+                t=acquired-epoch
+                row.update(t=t,read_s=acquired-before)
+                row.update(runtime.step(sample,t,row['read_s']))
+                if previous is not None and not 0<acquired-previous<command_deadline_s():
+                    raise ValueError('sensor/host timing violation')
+                if t<1.:
+                    row['phase']='baseline'
+                    runtime.require_start(row)
+                elif not finished_drive and acquired<last_sample:
+                    row['phase']='drive'
+                    if not driver.armed:
+                        runtime.require_start(row)
+                        driver.arm(student_present=True)
+                    command=row['u_limited']
+                    state=driver.update(command,command,row['theta_deg'],
+                                        sample_time_s=acquired,sensor_ok=True)
+                    sent=clock()
+                    q=tuple(finite_number(x,'quantized command') for x in state['last_quantized'])
+                    if (tuple(state['last_limited']) != (command,command) or len(q)!=2 or q[0]!=q[1] or
+                            any(abs(x)>abs(command) or x*command<0 for x in q) or
+                            sent+command_deadline_s()>end):
+                        raise ValueError('PD command or finite waveform budget violation')
+                    row.update(u_l=q[0],u_r=q[1],command_t=sent-epoch,
+                               wave_end_bound_s=sent-epoch+command_deadline_s())
+                    record['drive_updates']+=1
+                    if any(q):record['nonzero_commands']+=1
+                else:
+                    row['phase']='post'
+                    if not finished_drive:
+                        record['driver_stop']=driver.disarm()
+                        record['stop_t']=clock()-epoch
+                        require_stop(record['driver_stop'],closed=False)
+                        finished_drive=True
+                finished=clock()
+                row['compute_s']=finished-acquired
+                if not 0<=row['compute_s'] or finished-before>=command_deadline_s() or finished-epoch>=record['seconds']:
+                    raise ValueError('processing deadline violation')
+                current=(row['u_l'],row['u_r'])
+                if current!=applied:record['applied_command_changes']+=1
+                applied=current
+                previous=acquired
+                times.append(t)
+                record['control_ticks']+=1
+            except Exception as exc:
+                runtime.trip()
+                try:driver.disarm()
+                except Exception as stop_exc:record['stop_errors'].append(str(stop_exc))
+                row.setdefault('t',clock()-epoch)
+                row.update(valid=0,i2c_err=record['i2c_err'],error=f'{type(exc).__name__}: {exc}')
+            writer.put(row)
+            if row['valid']!=1:raise ValueError(row['error'])
+        if not finished_drive or record['nonzero_commands']==0 or record['applied_command_changes']==0:
+            raise ValueError('nonzero applied PD path did not execute; do not increase automatically')
+        record['registers_end']=sensor.verify_settings()
+        record['status']='complete'
+    except KeyboardInterrupt:
+        runtime.trip()
+        record.update(status='void',reason='interrupted by student')
+    except Exception as exc:
+        runtime.trip()
+        record.update(status='void',reason=f'{type(exc).__name__}: {exc}')
+    finally:
+        if driver is not None:
+            try:driver.close()
+            except Exception as exc:
+                runtime.trip()
+                record['stop_errors'].append(str(exc))
+                record.update(status='void',reason='stop command not confirmed')
+            record['driver_end']=driver.snapshot()
+            if record['status']=='complete':
+                try:require_stop(record['driver_end'],closed=True)
+                except ValueError as exc:
+                    runtime.trip()
+                    record.update(status='void',reason=str(exc))
+            elif record['driver_end'].get('zero_command_confirmed') is not True:
+                runtime.trip()
+                record['stop_errors'].append('final zero acknowledgement incomplete')
+        try:writer.close()
+        except Exception as exc:
+            runtime.trip()
+            record.update(status='void',reason=f'CSV writer: {exc}')
+        gaps=[b-a for a,b in zip(times,times[1:])]
+        record.update(samples=writer.rows,pd_ticks=runtime.ticks,fault_latched=runtime.faulted,
+            writer_diagnostics=writer.report(),mean_dt_s=statistics.fmean(gaps) if gaps else None,
+            max_dt_s=max(gaps) if gaps else None)
+    return record
+
+
+def confirm_pd(input_fn=input,print_fn=print):
+    print_fn('All wiring completed with ALL power off; no motion since boot. Wheels clear, '
+             'body fixed, fuse/battery protection and reachable cutoff required. '
+             'Exclusive daemon use; no other motor program. Keep powered wiring unchanged.')
+    print_fn('Authorize ONE provisional PD response scout on BOTH motors, <=10% each, <=0.3s budget. '
+             'Kp=.01 Kd=.002 target=0deg tau=.1s. This is not free balancing. '
+             '10 seconds preparation after confirmation, no further typing. '
+             'Cut power on unexpected motion or stop failure. Pre-program GPIO is not measured or guaranteed.')
+    return input_fn('Confirm setup, boot observation and one PD scout; type START_PD_ONCE: ')=='START_PD_ONCE'
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--vbat',type=float,required=True)
+    parser.add_argument('--student-present',action='store_true')
+    parser.add_argument('--cold-boot-connected',action='store_true')
+    args=parser.parse_args()
+    try:
+        if not args.student_present or not args.cold_boot_connected:
+            raise ValueError('explicit supervised cold-boot flags required')
+        sidecar=Path(str(args.output)+'.json')
+        if args.output.suffix!='.csv' or finite_number(args.vbat,'vbat')<=0:
+            raise ValueError('require .csv and positive pre-run voltage')
+        if any(p.exists() or p.is_symlink() for p in (args.output,sidecar)):
+            raise ValueError('output pair already exists; never overwrite')
+        bias=load_gyro_bias(ROOT/'config/imu_gyro_bias.json')
+        body=load_body_pitch(ROOT/'config/imu_body_pitch_preview.json')
+        wiring=load_gpio_config(ROOT/'config/mdd3a_gpio.json')
+        config=load_config(ROOT/'config/pd_motor_scout.json')
+        validate_pd_setup(bias,body,wiring,config)
+    except (OSError,ValueError,KeyError,TypeError) as exc:parser.error(str(exc))
+    if not confirm_pd():
+        print('CANCELLED: no devices opened')
+        return 1
+    record=dict(started_at=datetime.now().astimezone().isoformat())
+    try:
+        from smbus2 import SMBus
+        record['code_base_commit']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+        record['code_working_tree_modified']=bool(subprocess.check_output(
+            ['git','status','--porcelain','--','hw','src','config','tools'],cwd=ROOT,text=True).strip())
+        args.output.parent.mkdir(parents=True,exist_ok=True)
+        with args.output.open('x',newline='') as stream,sidecar.open('x') as meta:
+            json.dump(record,meta,indent=2);meta.flush()
+            try:
+                with SMBus(1) as bus:
+                    run_trial(MPU6050(bus),stream,bias=bias,body=body,wiring=wiring,config=config,
+                        vbat=args.vbat,driver_factory=lambda:MDD3AGPIO(wiring,student_present=True),
+                        pd_confirmed=True,cold_boot_no_motion_reported=True,metadata=record,
+                        notify=lambda text:print(text,flush=True))
+            except Exception as exc:record.update(status='void',reason=f'{type(exc).__name__}: {exc}')
+            meta.seek(0);json.dump(record,meta,indent=2,allow_nan=False);meta.write('\n');meta.truncate()
+    except (ImportError,OSError,ValueError,subprocess.SubprocessError) as exc:
+        print(f'VOID: {exc}',file=sys.stderr)
+        return 1
+    print(f"{record['status'].upper()}: {args.output} samples={record.get('samples',0)} "
+          'PHYSICAL_RESPONSE_AND_STOP_PENDING_STUDENT')
+    if 'initial_probe' in record:
+        p=record['initial_probe']
+        print(f"INITIAL_THETA_DEG: {p['sample']['theta_deg']:.6f} ANGLE_GATE: {p['angle_gate']} "
+              f"READ_CONVERT_MS: {1000*p['read_convert_s']:.6f} TIMING_GATE: {p['timing_gate']}")
+    print('Keep wiring unchanged; preserve logs. No automatic repeat/increase. '
+          'Report both wheels, response direction and physical stop.')
+    return 0 if record['status']=='complete' else 1
+
+
+if __name__=='__main__':sys.exit(main())

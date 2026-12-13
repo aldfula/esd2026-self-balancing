@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Validate a PD response scout; physical response remains student-observed."""
+
+import argparse
+import csv
+from decimal import Decimal, ROUND_FLOOR
+import json
+import math
+from pathlib import Path
+import statistics
+import struct
+import subprocess
+import sys
+
+from src.control.pd import pd_terms
+from src.sensing.complementary import ComplementaryPitch, finite_number
+from src.sensing.imu_calib import (RAW_FIELDS,UNIT_FIELDS,CORRECTED_FIELDS,
+    convert_sample,apply_gyro_bias,apply_body_pitch)
+from src.sensing.mpu6050 import REGISTERS
+from tools.check_motor_scout import unique
+from tools.run_motor_scout import ROOT
+from tools.run_motor_sequence import require_stop
+from tools.run_pd_motor_scout import FIELDS,validate_pd_setup
+
+
+def validate_rows(rows,record):
+    expected=dict(schema='pd-motor-scout-v1',mode='supervised_pd_response_scout',status='complete',reason='',
+        power_sequence='cold_boot_connected',boot_observation_source='student_report',
+        boot_observation_scope='before_program_only',preparation_seconds=10,
+        start_authorization_kind='student_pd_confirmation_before_preparation',rate_hz=30.,sensor_rate_hz=100.,
+        seconds=2.3,baseline_s=1.,post_s=1.,vbat_source='manual_pre_run',i2c_err=0,stop_errors=[],
+        motor_interface='pigpio_one_shot_wave',command_kind='daemon_ack_not_physical_measurement',
+        wave_window_s=.05,physical_verdict='pending_student_observation')
+    if not isinstance(record,dict) or any(record.get(k)!=v for k,v in expected.items()):
+        raise ValueError('PD scout state/settings mismatch')
+    for key,value in dict(pd_confirmed=True,cold_boot_no_motion_reported=True,control_ready=False,
+            balance_validated=False,boot_gpio_waveform_measured=False,pre_program_output_limit_verified=False,
+            prepared_under_isolation=False,preparation_completed=True,fault_latched=False).items():
+        if record.get(key) is not value:raise ValueError('PD scout flag mismatch: '+key)
+    if finite_number(record['preparation_elapsed_s'],'preparation time')<10:
+        raise ValueError('preparation interval incomplete')
+    if len(rows)!=69 or any(type(record.get(k)) is not int or record[k]!=69
+                           for k in ('target_samples','samples','control_ticks','pd_ticks')):
+        raise ValueError('full PD scout path/count mismatch')
+    bias,body,caps,config=validate_pd_setup(record['gyro_bias'],record['body_pitch'],
+                                         record['wiring'],record['controller_config'])
+    if record['limits']!=caps:raise ValueError('recorded limit snapshot mismatch')
+    if finite_number(record['vbat'],'voltage')<=0:raise ValueError('invalid voltage')
+    regs={k:v for k,(_,v) in REGISTERS.items()};regs['WHO_AM_I']=0x68
+    if any(record.get(k)!=regs for k in ('registers_start','registers_end')):
+        raise ValueError('sensor register mismatch')
+
+    def stopped(state,closed):
+        require_stop(state,closed=closed)
+        if (state.get('config')!=record['wiring'] or state.get('backend')!='pigpio_one_shot_wave' or
+                state.get('wave_window_us')!=50000 or state.get('robot_forward_verified') is not False or
+                state.get('control_ready') is not False):
+            raise ValueError('driver scope/config mismatch')
+
+    stopped(record['driver_start'],False)
+    stopped(record['driver_stop'],False)
+    stopped(record['driver_end'],True)
+    compared=0
+    def equal(actual,wanted,label):
+        nonlocal compared
+        if not math.isclose(finite_number(float(actual),label),wanted,rel_tol=0,abs_tol=1e-12):
+            raise ValueError('recomputed mismatch: '+label)
+        compared+=1
+
+    def sample_check(row,saved=False):
+        if saved and set(row)!=set((*RAW_FIELDS,*UNIT_FIELDS,*CORRECTED_FIELDS,'theta_deg','gyro_dps')):
+            raise ValueError('saved probe fields mismatch')
+        raw=[row[k] if saved else int(row[k]) for k in RAW_FIELDS]
+        if any(type(v) is not int or not -32768<=v<=32767 for v in raw):
+            raise ValueError('invalid raw sample')
+        sample=apply_body_pitch(apply_gyro_bias(convert_sample(struct.pack('>7h',*raw)),bias),body)
+        for k in (*UNIT_FIELDS,*CORRECTED_FIELDS,'theta_deg','gyro_dps'):equal(row[k],sample[k],k)
+        return sample
+
+    probe=record['initial_probe']
+    if (set(probe)!={'sample','read_convert_s','angle_gate','timing_gate'} or
+            probe['angle_gate']!='PASS' or probe['timing_gate']!='PASS' or
+            not 0<=finite_number(probe['read_convert_s'],'probe time')<.05 or
+            abs(sample_check(probe['sample'],True)['theta_deg'])>5):
+        raise ValueError('initial probe rejected')
+    fusion=ComplementaryPitch(config['tau_s'],30.)
+    times,sends,ends=[],[],[]
+    previous=None
+    previous_command=(0.,0.)
+    changes=updates=nonzero=0
+    seen_drive=seen_post=False
+    first_post=None
+    gains=config['pd']
+    for index,row in enumerate(rows):
+        if (set(row)!=set(FIELDS) or row['tick']!=str(index) or row['valid']!='1' or
+                row['error']!='' or row['i2c_err']!='0'):
+            raise ValueError('invalid row/tick/sensor state')
+        sample=sample_check(row)
+        t,read,compute=(finite_number(float(row[k]),k) for k in ('t','read_s','compute_s'))
+        if (not 0<=t<2.3 or not 0<=t-index/30<.05 or read<0 or compute<0 or
+                read+compute>=.05 or t+compute>=2.3 or
+                (previous is not None and not 0<t-previous<.05)):
+            raise ValueError('host timing violation')
+        dt=None if previous is None else t-previous
+        filtered=fusion.update(sample['theta_deg'],sample['gyro_dps'],dt)
+        if max(abs(filtered),abs(sample['theta_deg']))>10:
+            raise ValueError('raw/filtered tilt cutoff exceeded')
+        terms=pd_terms(filtered,sample['gyro_dps'],kp=gains['kp_duty_per_deg'],
+                       kd=gains['kd_duty_per_dps'],target_deg=gains['target_deg'])
+        limited=max(-.1,min(.1,terms['u_request']))
+        for key,value in dict(theta_filtered_deg=filtered,dt_s=0. if dt is None else dt,
+                **terms,u_limited=limited).items():equal(row[key],value,key)
+        if index==0:
+            if row['alpha']!='':raise ValueError('initial alpha must be empty')
+        else:equal(row['alpha'],fusion.alpha,'alpha')
+        if row['saturated']!=str(int(limited!=terms['u_request'])):
+            raise ValueError('saturation flag mismatch')
+        equal(row['vbat'],record['vbat'],'voltage')
+        if row['wheel_l']!='' or row['wheel_r']!='':raise ValueError('wheel speed was not measured')
+        phase=row['phase']
+        if phase=='drive':
+            if seen_post or not 1.<=t<1.2 or (not seen_drive and max(abs(filtered),abs(sample['theta_deg']))>5):
+                raise ValueError('drive window/starting angle violation')
+            seen_drive=True
+            width=int((abs(Decimal(str(limited)))*1000).to_integral_value(rounding=ROUND_FLOOR))
+            quantized=(-1 if limited<0 else 1)*width/1000
+            equal(row['u_l'],quantized,'quantized M1')
+            equal(row['u_r'],quantized,'quantized M2')
+            send,bound=(finite_number(float(row[k]),k) for k in ('command_t','wave_end_bound_s'))
+            if not t<=send<t+.05 or bound>1.3:raise ValueError('waveform duration violation')
+            equal(bound,send+.05,'finite wave bound')
+            updates+=1
+            if quantized:
+                nonzero+=1;sends.append(send);ends.append(bound)
+        else:
+            equal(row['u_l'],0,'stopped M1');equal(row['u_r'],0,'stopped M2')
+            if row['command_t']!='' or row['wave_end_bound_s']!='':raise ValueError('stopped row has command')
+            if phase=='baseline':
+                if seen_drive or seen_post or not t<1. or max(abs(filtered),abs(sample['theta_deg']))>5:
+                    raise ValueError('baseline gate violation')
+            elif phase=='post':
+                if not seen_drive or t<1.2:raise ValueError('premature post phase')
+                seen_post=True
+                if first_post is None:first_post=row
+            else:raise ValueError('unknown phase')
+        command=(float(row['u_l']),float(row['u_r']))
+        if command!=previous_command:changes+=1
+        previous_command=command
+        previous=t;times.append(t)
+    if not seen_post or not nonzero or not changes:raise ValueError('nonzero PD path did not execute')
+    for key,value in dict(drive_updates=updates,nonzero_commands=nonzero,applied_command_changes=changes).items():
+        if type(record.get(key)) is not int or record[key]!=value:raise ValueError('PD execution count mismatch')
+    stop=finite_number(record['stop_t'],'stop time')
+    if not float(first_post['t'])-1e-12<=stop<=float(first_post['t'])+float(first_post['compute_s'])+1e-12:
+        raise ValueError('stop not within first post row')
+    gaps=[b-a for a,b in zip(times,times[1:])]
+    equal(record['mean_dt_s'],statistics.fmean(gaps),'mean dt')
+    equal(record['max_dt_s'],max(gaps),'max dt')
+    span=max(ends)-min(sends)
+    if span>.3:raise ValueError('total command span exceeds budget')
+    return dict(samples=len(rows),recomputed_fields=compared,nonzero_commands=nonzero,
+        applied_command_changes=changes,max_dt_s=max(gaps),command_span_bound_s=span,
+        physical_verdict='pending_student_observation')
+
+
+def check_capture(path):
+    path=Path(path)
+    checked=subprocess.run([sys.executable,'-B',str(ROOT/'tools/check_log.py'),str(path),'--rate','30'],
+                           cwd=ROOT,text=True,capture_output=True)
+    if checked.returncode:raise ValueError('log integrity failed: '+checked.stdout.strip())
+    with path.open() as stream:
+        reader=csv.DictReader(stream)
+        if reader.fieldnames!=list(FIELDS):raise ValueError('unexpected/duplicate CSV header')
+        rows=list(reader)
+    with Path(str(path)+'.json').open() as stream:record=json.load(stream,object_pairs_hook=unique)
+    return validate_rows(rows,record)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log',type=Path)
+    args=parser.parse_args()
+    try:result=check_capture(args.log)
+    except (OSError,ValueError,KeyError,TypeError,OverflowError) as exc:
+        print(f'VOID: {exc}')
+        return 1
+    print(f"SOFTWARE_PASS: n={result['samples']} fields={result['recomputed_fields']} "
+          f"commands={result['nonzero_commands']} changes={result['applied_command_changes']} "
+          'PHYSICAL_RESPONSE_AND_STOP_PENDING_STUDENT')
+    return 0
+
+
+if __name__=='__main__':sys.exit(main())

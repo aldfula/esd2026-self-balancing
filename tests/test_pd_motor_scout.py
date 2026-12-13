@@ -1,0 +1,347 @@
+"""PD scout PC tests: actual sensor/driver code, fake I2C/clock/GPIO only."""
+
+from contextlib import nullcontext, redirect_stdout
+from copy import deepcopy
+from decimal import Decimal as D, localcontext
+import csv
+import io
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, MagicMock, patch
+
+from hw.mdd3a_gpio import MDD3AGPIO,load_gpio_config
+from src.control.pd_motor_scout import PDScout,load_config,validate_config
+from src.sensing.imu_calib import (load_body_pitch,load_gyro_bias,convert_sample)
+from src.sensing.mpu6050 import MPU6050
+from tools import run_pd_motor_scout as scout
+from tools.check_pd_motor_scout import check_capture,validate_rows
+from tools.run_motor_scout import trial_limits
+from test_mdd3a_gpio import Clock,FakePi,audit_wave
+from test_motor_scout_freshness import PeriodicReadyBus
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class PDScoutTests(unittest.TestCase):
+    def setUp(self):
+        self.directory=tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.bias=load_gyro_bias(ROOT/'config/imu_gyro_bias.json')
+        self.body=load_body_pitch(ROOT/'config/imu_body_pitch_preview.json')
+        self.wiring=load_gpio_config(ROOT/'config/mdd3a_gpio.json')
+        self.config=load_config(ROOT/'config/pd_motor_scout.json')
+
+    def physical(self,angle,rate):
+        up=[self.body['up_reference_sensor'][a] for a in 'xyz']
+        axis=[self.body['pitch_axis_sensor'][a] for a in 'xyz']
+        cross=[axis[1]*up[2]-axis[2]*up[1],axis[2]*up[0]-axis[0]*up[2],axis[0]*up[1]-axis[1]*up[0]]
+        radians=math.radians(-angle)
+        accel=[u*math.cos(radians)+c*math.sin(radians) for u,c in zip(up,cross)]
+        gyro=[self.bias['bias_dps'][a]+x*rate for a,x in zip('xyz',axis)]
+        return accel,gyro
+
+    def raw(self,angle,rate):
+        accel,gyro=self.physical(angle,rate)
+        return tuple(round(a*16384) for a in accel)+(0,)+tuple(round(g*131) for g in gyro)
+
+    def unit_sample(self,angle,rate):
+        accel,gyro=self.physical(angle,rate)
+        sample=convert_sample(struct.pack('>7h',*self.raw(angle,rate)))
+        for a,v in zip('xyz',accel):sample[f'a{a}_g']=v
+        for a,v in zip('xyz',gyro):sample[f'g{a}_dps']=v
+        return sample
+
+    def devices(self,angle=2,profile=None,fault=None,at=34,phase=0):
+        clock=Clock();pi=FakePi(clock)
+        bus=PeriodicReadyBus(pi,self.raw(angle,0),phase_us=phase)
+        sensor=MPU6050(bus);original=sensor.read
+        reads=[]
+        def read():
+            index=len(reads);reads.append(clock.value)
+            if profile:
+                a,r=profile(index);bus.raw=self.raw(a,r)
+            if index==at:
+                if fault=='stale':bus.freeze_after_bursts=len(bus.bursts)
+                elif fault=='i2c':raise OSError('injected I2C failure')
+                elif fault=='late':pi.advance_us(60_000)
+                elif fault=='interrupt':raise KeyboardInterrupt
+                elif fault=='tilt':bus.raw=self.raw(11,0)
+                elif fault=='start_angle':bus.raw=self.raw(6,0)
+            return original()
+        sensor.read=read
+        return clock,pi,bus,sensor,reads
+
+    def acquire(self,notify=None,failures=None,queue_fail=None,advance_preparation=True,**options):
+        clock,pi,bus,sensor,reads=self.devices(**options)
+        stream=io.StringIO(newline='');drivers=[];messages=[]
+        def factory():
+            driver=MDD3AGPIO(self.wiring,student_present=True,pi=pi,clock=clock,
+                lock_path=str(Path(self.directory.name)/'fake.lock'))
+            drivers.append(driver)
+            if failures:pi.failures.update(failures(pi))
+            return driver
+        def sleep(delay):
+            if advance_preparation or delay!=1.:pi.advance_us(round(delay*1_000_000))
+            time.sleep(0)
+        def message(text):
+            messages.append(text)
+            if notify:notify(text,pi,bus,drivers)
+        original=scout.CSVWriter.put
+        def put(writer,row):
+            if row['tick']==queue_fail:raise OSError('injected full queue')
+            return original(writer,row)
+        with patch.object(scout.CSVWriter,'put',put):
+            record=scout.run_trial(sensor,stream,bias=self.bias,body=self.body,wiring=self.wiring,
+                config=self.config,vbat=11.28,driver_factory=factory,pd_confirmed=True,
+                cold_boot_no_motion_reported=True,clock=clock,sleep=sleep,notify=message)
+        self.assertTrue(drivers[0].closed);self.assertFalse(drivers[0].armed)
+        rows=list(csv.DictReader(io.StringIO(stream.getvalue())))
+        return record,rows,pi,bus,reads,messages,stream.getvalue()
+
+    def store(self,record,text):
+        path=Path(self.directory.name)/'pd.csv'
+        path.write_text(text);Path(str(path)+'.json').write_text(json.dumps(record))
+        return path
+
+    def test_p_and_d_contributions_and_saturation_against_known_unit_inputs(self):
+        for angle,rate,p,d in ((2,0,.02,0),(0,5,0,.01),(-2,0,-.02,0),(0,-5,0,-.01),(2,90,.02,.18)):
+            runtime=PDScout(self.bias,self.body,self.config,trial_limits())
+            row=runtime.step(self.unit_sample(angle,rate),.004,.004)
+            self.assertAlmostEqual(row['p_term'],p,places=12)
+            self.assertAlmostEqual(row['d_term'],d,places=12)
+            self.assertAlmostEqual(row['u_request'],p+d,places=12)
+            self.assertAlmostEqual(row['u_limited'],max(-.1,min(.1,p+d)),places=12)
+
+    def test_measured_irregular_dt_drives_filter_and_duplicate_time_latches(self):
+        runtime=PDScout(self.bias,self.body,self.config,trial_limits())
+        t=.004
+        runtime.step(self.unit_sample(2,5),t,.004)
+        elapsed=0
+        for dt in (.031,.034,.033)*4:
+            t+=dt;elapsed+=dt
+            row=runtime.step(self.unit_sample(2+5*elapsed,5),t,.004)
+            self.assertAlmostEqual(row['theta_filtered_deg'],2+5*elapsed,places=12)
+            self.assertAlmostEqual(row['alpha'],.1/(.1+dt),places=12)
+            self.assertAlmostEqual(row['dt_s'],dt,places=12)
+            self.assertAlmostEqual(row['u_request'],.01*(2+5*elapsed)+.01,places=12)
+        with self.assertRaises(ValueError):runtime.step(self.unit_sample(2,0),t,.004)
+        with self.assertRaisesRegex(ValueError,'latched'):runtime.step(self.unit_sample(2,0),t+.033,.004)
+
+    def test_complete_positive_and_negative_paths_have_same_motor_sign_and_wave_oracle(self):
+        for angle in (2,-2):
+            with self.subTest(angle=angle):
+                record,rows,pi,bus,reads,_,text=self.acquire(angle=angle)
+                self.assertEqual(record['status'],'complete',record)
+                self.assertEqual((len(rows),record['control_ticks'],record['pd_ticks'],len(reads)),(69,69,69,70))
+                self.assertEqual(record['nonzero_commands'],6)
+                self.assertGreaterEqual(record['applied_command_changes'],2)
+                active=[r for r in rows if r['phase']=='drive']
+                self.assertEqual(len(active),len(pi.sent))
+                for row,wave in zip(active,pi.sent):
+                    left,right=float(row['u_l']),float(row['u_r'])
+                    self.assertEqual(left,right);self.assertGreater(left*angle,0)
+                    audit_wave(wave,left,right)
+                self.assertTrue(all(b>a for a,b in zip(bus.bursts,bus.bursts[1:])))
+                result=check_capture(self.store(record,text))
+                self.assertEqual(result['samples'],69)
+                self.assertLessEqual(result['command_span_bound_s'],.3)
+                self.assertFalse(any(pi.state.values()))
+
+    def test_filter_and_all_pd_fields_against_independent_decimal_recurrence(self):
+        def profile(index):
+            return (2+index*.001, .4*math.sin(index/8))
+        record,rows,_,_,_,_,_=self.acquire(profile=profile)
+        self.assertEqual(record['status'],'complete',record)
+        compared=0
+        with localcontext() as ctx:
+            ctx.prec=50
+            angle=previous=last_rate=None
+            for row in rows:
+                t,accel,rate=(D(row[k]) for k in ('t','theta_deg','gyro_dps'))
+                if previous is None:angle=accel
+                else:
+                    dt=t-previous;alpha=D('.1')/(D('.1')+dt)
+                    predicted=angle+(last_rate+rate)*dt/2
+                    angle=predicted+(1-alpha)*(accel-predicted)
+                    self.assertLess(abs(D(row['alpha'])-alpha),D('1e-12'));compared+=1
+                p=D('.01')*angle;d=D('.002')*rate
+                for key,expected in (('theta_filtered_deg',angle),('p_term',p),('d_term',d),
+                                     ('u_request',p+d),('u_limited',max(D('-.1'),min(D('.1'),p+d)))):
+                    self.assertLess(abs(D(row[key])-expected),D('1e-10'));compared+=1
+                previous,last_rate=t,rate
+        self.assertEqual(compared,413)
+
+    def test_both_sign_saturation_during_drive_stays_inside_wave_and_time_limits(self):
+        def profile(index):return (2,90 if index%2 else -90) if 31<=index<=36 else (2,0)
+        record,rows,pi,_,_,_,text=self.acquire(profile=profile)
+        self.assertEqual(record['status'],'complete',record)
+        active=[r for r in rows if r['phase']=='drive']
+        self.assertEqual({float(r['u_l']) for r in active},{-.1,.1})
+        self.assertTrue(all(r['saturated']=='1' for r in active))
+        for row,wave in zip(active,pi.sent):audit_wave(wave,float(row['u_l']),float(row['u_r']))
+        self.assertEqual(check_capture(self.store(record,text))['nonzero_commands'],6)
+
+    def test_zero_quantized_request_is_void_without_artificial_minimum_output(self):
+        record,rows,pi,_,_,_,_=self.acquire(angle=0)
+        self.assertEqual(record['status'],'void')
+        self.assertIn('nonzero applied PD path did not execute',record['reason'])
+        self.assertEqual(record['pd_ticks'],69)
+        self.assertEqual(record['nonzero_commands'],0)
+        self.assertTrue(all(float(r['u_l'])==float(r['u_r'])==0 for r in rows))
+        for wave in pi.sent:audit_wave(wave,0,0)
+
+    def test_periodic_data_ready_ten_phases_and_preparation_are_safe(self):
+        def notify(_,pi,bus,drivers):
+            self.assertFalse(drivers[0].armed);self.assertFalse(pi.sent)
+            self.assertFalse(any(pi.state.values()));self.assertFalse(bus.bursts)
+        for phase in range(0,10_000,1000):
+            record,_,_,_,_,messages,text=self.acquire(phase=phase,notify=notify)
+            self.assertEqual(record['status'],'complete',record)
+            self.assertEqual(messages,[f'READY_IN: {n}' for n in range(10,0,-1)])
+            self.assertEqual(check_capture(self.store(record,text))['samples'],69)
+
+    def test_first_sensor_fault_stops_and_does_not_resume(self):
+        for at,max_waves in ((0,0),(1,0),(31,0),(34,3),(40,6)):
+            for fault in ('stale','i2c','late','tilt','interrupt'):
+                with self.subTest(at=at,fault=fault):
+                    record,_,pi,_,reads,_,_=self.acquire(at=at,fault=fault)
+                    self.assertEqual(record['status'],'void')
+                    self.assertEqual(len(reads),at+1)
+                    self.assertLessEqual(len(pi.sent),max_waves)
+                    self.assertTrue(record['fault_latched'])
+                    self.assertFalse(any(pi.state.values()))
+
+    def test_raw_and_filtered_cutoffs_latch_and_both_start_angles_are_checked(self):
+        for angle,filtered,message in ((11,None,'raw'),(0,11,'filtered')):
+            runtime=PDScout(self.bias,self.body,self.config,trial_limits())
+            context=patch.object(runtime.fusion,'update',return_value=filtered) if filtered is not None else nullcontext()
+            with context,self.assertRaisesRegex(ValueError,message):runtime.step(self.unit_sample(angle,0),.004,.004)
+            with self.assertRaisesRegex(ValueError,'latched'):runtime.step(self.unit_sample(0,0),.037,.004)
+        for raw,filtered in ((6,0),(0,6)):
+            runtime=PDScout(self.bias,self.body,self.config,trial_limits())
+            with self.assertRaisesRegex(ValueError,'starting angle'):
+                runtime.require_start(dict(theta_deg=raw,theta_filtered_deg=filtered))
+            self.assertTrue(runtime.faulted)
+        for at in (0,15,31):
+            record,_,pi,_,_,_,_=self.acquire(at=at,fault='start_angle')
+            self.assertEqual(record['status'],'void');self.assertFalse(pi.sent)
+
+    def test_prepare_interrupt_unelapsed_preparation_and_queue_failure_do_not_resume(self):
+        def abort(message,*_):
+            if message=='READY_IN: 8':raise KeyboardInterrupt
+        for kwargs in ({'notify':abort},{'advance_preparation':False},{'queue_fail':33}):
+            record,_,pi,_,_,_,_=self.acquire(**kwargs)
+            self.assertEqual(record['status'],'void')
+            self.assertLessEqual(len(pi.sent),4)
+            self.assertFalse(any(pi.state.values()))
+
+    def test_transport_and_stop_failure_are_void_and_cannot_restart(self):
+        for failure in (lambda pi:{'wave_send_once':-1},
+                        lambda pi:{'write':lambda *_:-1 if len(pi.sent)>=6 else 0}):
+            record,_,pi,_,_,_,_=self.acquire(failures=failure)
+            self.assertEqual(record['status'],'void');self.assertLessEqual(len(pi.sent),6)
+            self.assertTrue(record['fault_latched'])
+
+    def test_final_close_failure_also_latches_controller_fault(self):
+        close=MDD3AGPIO.close
+        def fail_on_close(driver):
+            driver.pi.failures['write']=-1
+            return close(driver)
+        with patch.object(MDD3AGPIO,'close',fail_on_close):
+            record,_,_,_,_,_,_=self.acquire()
+        self.assertEqual(record['status'],'void')
+        self.assertTrue(record['fault_latched'])
+        self.assertTrue(record['stop_errors'])
+        self.assertFalse(record['driver_end']['zero_command_confirmed'])
+
+    def test_unapproved_configuration_and_authorization_are_rejected_before_devices(self):
+        for field,value in (('tau_s',.2),('mode','free_balance'),('balance_validated',True),
+                            ('forward_signs',{'m1':1,'m2':-1}),('forward_signs',{'m1':True,'m2':1})):
+            bad=deepcopy(self.config);bad[field]=value
+            with self.assertRaises(ValueError):validate_config(bad)
+        for field,value in (('kp_duty_per_deg',.02),('ki',1),('kd_duty_per_dps',True)):
+            bad=deepcopy(self.config);bad['pd'][field]=value
+            with self.assertRaises(ValueError):validate_config(bad)
+        path=Path(self.directory.name)/'duplicate.json';path.write_text('{"mode":1,"mode":2}')
+        with self.assertRaisesRegex(ValueError,'duplicate'):load_config(path)
+        for confirmed,reported in ((False,True),(1,True),(True,False),(True,1)):
+            factory=Mock()
+            with self.assertRaisesRegex(ValueError,'authorization'):
+                scout.run_trial(Mock(),io.StringIO(),bias=self.bias,body=self.body,wiring=self.wiring,
+                    config=self.config,vbat=11.28,driver_factory=factory,pd_confirmed=confirmed,
+                    cold_boot_no_motion_reported=reported)
+            factory.assert_not_called()
+
+    def test_checker_positive_controls_reject_calculation_commands_and_completion_forgery(self):
+        record,rows,_,_,_,_,_=self.acquire()
+        for index,key,value in ((0,'theta_filtered_deg','0'),(30,'p_term','0'),(30,'d_term','9'),
+                (30,'u_request','0'),(30,'u_limited','.1'),(30,'u_r','-.02'),(0,'u_l','.1'),
+                (30,'wave_end_bound_s','1.5'),(30,'saturated','1'),(1,'alpha','0')):
+            bad=deepcopy(rows);bad[index][key]=value
+            with self.subTest(key=key),self.assertRaises(ValueError):validate_rows(bad,record)
+        for key,value in (('pd_ticks',0),('nonzero_commands',0),('applied_command_changes',0),
+                          ('fault_latched',True),('control_ready',True),('preparation_elapsed_s',9.),
+                          ('pd_confirmed',1),('stop_t',2.)):
+            bad=deepcopy(record);bad[key]=value
+            with self.subTest(key=key),self.assertRaises(ValueError):validate_rows(rows,bad)
+        bad=deepcopy(rows);bad[30]['u_r']='-.02'
+        text=io.StringIO(newline='');writer=csv.DictWriter(text,fieldnames=scout.FIELDS)
+        writer.writeheader();writer.writerows(bad)
+        path=self.store(record,text.getvalue())
+        run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
+        self.assertEqual(run.returncode,1);self.assertIn('VOID:',run.stdout)
+
+    def test_import_help_cancel_flags_and_existing_file_never_open_devices(self):
+        run=subprocess.run([sys.executable,'-B','-c',
+            'import sys; import tools.run_pd_motor_scout; assert "pigpio" not in sys.modules; assert "smbus2" not in sys.modules'],
+            cwd=ROOT,text=True,capture_output=True)
+        self.assertEqual(run.returncode,0,run.stderr)
+        run=subprocess.run([sys.executable,'-B','-m','tools.run_pd_motor_scout','--help'],cwd=ROOT,text=True,capture_output=True)
+        self.assertEqual(run.returncode,0,run.stderr)
+        path=Path(self.directory.name)/'guard.csv'
+        args=['pd','--output',str(path),'--vbat','11.28','--student-present','--cold-boot-connected']
+        with patch.object(sys,'argv',args),patch.object(scout,'confirm_pd',return_value=False) as gate, \
+                patch.object(scout,'MDD3AGPIO') as gpio,redirect_stdout(io.StringIO()):
+            self.assertEqual(scout.main(),1)
+        gate.assert_called_once_with();gpio.assert_not_called();self.assertFalse(path.exists())
+        path.write_text('preserve')
+        for arguments in (args,args[:-2]):
+            with patch.object(sys,'argv',arguments),patch.object(scout,'confirm_pd') as gate, \
+                    patch.object(scout,'MDD3AGPIO') as gpio,patch('sys.stderr',new=io.StringIO()), \
+                    self.assertRaises(SystemExit):scout.main()
+            gate.assert_not_called();gpio.assert_not_called()
+        self.assertEqual(path.read_text(),'preserve')
+
+    def test_confirmation_once_and_full_cli_fake_devices(self):
+        prompts=[]
+        self.assertTrue(scout.confirm_pd(lambda p:prompts.append(p) or 'START_PD_ONCE',lambda _:None))
+        self.assertEqual(len(prompts),1)
+        self.assertFalse(scout.confirm_pd(lambda _:'START_MOTOR_SEQUENCE',lambda _:None))
+        clock,pi,_,sensor,_=self.devices()
+        manager=MagicMock();original=scout.run_trial
+        path=Path(self.directory.name)/'cli.csv'
+        def run(sensor_arg,stream,**kwargs):
+            def sleep(delay):pi.advance_us(round(delay*1_000_000));time.sleep(0)
+            kwargs.update(clock=clock,sleep=sleep)
+            return original(sensor_arg,stream,**kwargs)
+        def driver(*_,**__):return MDD3AGPIO(self.wiring,student_present=True,pi=pi,clock=clock,
+                                          lock_path=str(Path(self.directory.name)/'cli.lock'))
+        args=['pd','--output',str(path),'--vbat','11.28','--student-present','--cold-boot-connected']
+        with patch.object(sys,'argv',args),patch.dict(sys.modules,{'smbus2':SimpleNamespace(SMBus=Mock(return_value=manager))}), \
+                patch.object(scout,'MPU6050',return_value=sensor),patch.object(scout,'MDD3AGPIO',side_effect=driver), \
+                patch.object(scout,'run_trial',side_effect=run),patch.object(scout,'confirm_pd',return_value=True) as gate, \
+                patch('builtins.input',side_effect=AssertionError('unexpected extra input')),redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(scout.main(),0,output.getvalue())
+        gate.assert_called_once_with()
+        result=check_capture(path)
+        self.assertEqual(result['samples'],69)
+        run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)

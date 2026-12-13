@@ -1,0 +1,111 @@
+"""Pure PD response-scout calculations; no sensor/GPIO or actuator access."""
+
+from copy import deepcopy
+import json
+
+from hw import limits
+from src.control.pd import pd_terms
+from src.sensing.complementary import ComplementaryPitch, finite_number
+from src.sensing.imu_calib import (apply_body_pitch, apply_gyro_bias,
+    validate_body_pitch, validate_gyro_bias)
+from src.sensing.mpu6050 import SAMPLE_RATE_HZ
+
+
+def validate_config(config):
+    if not isinstance(config, dict) or set(config) != {
+            'schema','mode','rate_hz','tau_s','pd','body_reference_use',
+            'forward_signs','balance_validated','evidence'}:
+        raise ValueError('invalid PD scout configuration fields')
+    if (config['schema'] != 'pd-motor-scout-config-v1' or
+            config['mode'] != 'student_supervised_wheels_clear_only' or
+            config['body_reference_use'] != 'provisional_relative_angle_for_supervised_response_scout_only' or
+            config['balance_validated'] is not False):
+        raise ValueError('explicit provisional supervised PD configuration required')
+    if finite_number(config['rate_hz'],'rate') != 30 or finite_number(config['tau_s'],'tau') != .1:
+        raise ValueError('unapproved PD rate or filter candidate')
+    gains = config['pd']
+    expected = dict(kp_duty_per_deg=.01,kd_duty_per_dps=.002,ki=0.,target_deg=0.)
+    if not isinstance(gains,dict) or set(gains) != set(expected):
+        raise ValueError('invalid PD gain fields')
+    if any(finite_number(gains[k],k) != v for k,v in expected.items()):
+        raise ValueError('unapproved PD gain candidate')
+    if (config['forward_signs'] != {'m1':1,'m2':1} or
+            any(type(v) is not int for v in config['forward_signs'].values())):
+        raise ValueError('require observed forward-positive channel mapping')
+    evidence=config['evidence']
+    if (not isinstance(evidence,dict) or set(evidence) != {'gain_status','body_reference','direction_records','scope'} or
+            evidence['body_reference'] != 'config/imu_body_pitch_preview.json' or
+            evidence['direction_records'] != ['logs/experiments/2026-12-13-m1-data-ready-start.md',
+                'logs/experiments/2026-12-13-motor-direction-sequence.md'] or
+            any(not isinstance(evidence[k],str) or not evidence[k] for k in ('gain_status','scope'))):
+        raise ValueError('PD scout evidence/scope missing')
+    return deepcopy(config)
+
+
+def load_config(path):
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:raise ValueError('duplicate PD config key: '+key)
+            result[key]=value
+        return result
+    with open(path) as stream:
+        return validate_config(json.load(stream,object_pairs_hook=unique))
+
+
+class PDScout:
+    """Explicit provisional frame plus pure limiting; caller owns real outputs."""
+    def __init__(self,bias,body,config,caps):
+        self.bias=validate_gyro_bias(bias)
+        self.body=validate_body_pitch(body)
+        if self.bias['bias_dps'] != self.body['gyro_bias_dps']:
+            raise ValueError('body/gyro bias mismatch')
+        self.config=validate_config(config)
+        self.caps=deepcopy(caps)
+        self.fusion=ComplementaryPitch(self.config['tau_s'],SAMPLE_RATE_HZ)
+        self.previous=None
+        self.ticks=0
+        self.faulted=False
+
+    def trip(self):
+        self.faulted=True
+        self.fusion.faulted=True
+
+    def require_start(self,row):
+        if any(abs(finite_number(row[k],k)) > self.caps['MOTOR_TEST_START_TILT_DEG']
+               for k in ('theta_deg','theta_filtered_deg')):
+            self.trip()
+            raise ValueError('raw/filtered starting angle outside limit')
+
+    def step(self,sample,t,read_s):
+        if self.faulted:
+            raise ValueError('PD scout fault is latched')
+        try:
+            t=finite_number(t,'sample time')
+            read_s=finite_number(read_s,'read time')
+            if t < 0 or not 0 <= read_s < 1.5/SAMPLE_RATE_HZ or (self.previous is None and t >= 1.5/SAMPLE_RATE_HZ):
+                raise ValueError('sensor/host timing violation')
+            row=apply_body_pitch(apply_gyro_bias(sample,self.bias),self.body)
+            if abs(row['theta_deg']) > self.caps['MOTOR_TEST_MAX_TILT_DEG']:
+                raise ValueError('raw scout tilt cutoff exceeded')
+            dt=None if self.previous is None else t-self.previous
+            filtered=self.fusion.update(row['theta_deg'],row['gyro_dps'],dt)
+            if abs(filtered) > self.caps['MOTOR_TEST_MAX_TILT_DEG']:
+                raise ValueError('filtered scout tilt cutoff exceeded')
+            gains=self.config['pd']
+            terms=pd_terms(filtered,row['gyro_dps'],kp=gains['kp_duty_per_deg'],
+                kd=gains['kd_duty_per_dps'],target_deg=gains['target_deg'])
+            # This is pure candidate limiting, not a device write or an arm.
+            left,right,stopped=limits.limit_motor_commands(terms['u_request'],terms['u_request'],
+                filtered,sensor_ok=True,enabled=True)
+            if (stopped is not False or left != right or
+                    abs(finite_number(left,'limited request')) > self.caps['MOTOR_MAX_DUTY']):
+                raise ValueError('PD output limit gate rejected request')
+            self.previous=t
+            self.ticks+=1
+            return dict(row,theta_filtered_deg=filtered,dt_s=0. if dt is None else dt,
+                alpha='' if self.fusion.alpha is None else self.fusion.alpha,**terms,
+                u_limited=left,saturated=int(left != terms['u_request']))
+        except Exception:
+            self.trip()
+            raise

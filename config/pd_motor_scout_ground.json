@@ -1,5 +1,5 @@
 {
-  "schema": "pd-motor-scout-ground-config-v1",
+  "schema": "pd-motor-scout-ground-config-v2",
   "mode": "student_supervised_tethered_ground_only",
   "rate_hz": 30.0,
   "tau_s": 0.1,
@@ -7,7 +7,7 @@
     "kp_duty_per_deg": 0.015,
     "kd_duty_per_dps": 0.002,
     "ki": 0.0,
-    "target_deg": 0.0
+    "target_deg": 4.089
   },
   "body_reference_use": "provisional_relative_angle_for_tethered_ground_response_scout_only",
   "forward_signs": {"m1": 1, "m2": 1},
@@ -19,6 +19,6 @@
       "logs/experiments/2026-12-13-m1-data-ready-start.md",
       "logs/experiments/2026-12-13-motor-direction-sequence.md"
     ],
-    "scope": "One tethered ground response window within the existing limits. Verify upright on the assembled robot before enabling output. Motion or recovery under these gains is unverified."
+    "scope": "One tethered ground response window around the student-held frame-upright reading of +4.089 degrees from the 150-sample sensor-only imu-ground-upright-r01 run. This provisional upright reference does not establish a physical balance point."
   }
 }

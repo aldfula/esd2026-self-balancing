@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import Mock, MagicMock, patch
 
 from hw.mdd3a_gpio import MDD3AGPIO,load_gpio_config
-from src.control.pd_motor_scout import PDScout,load_config,validate_config
+from src.control.pd_motor_scout import GROUND_SCHEMA, PDScout,load_config,validate_config
 from src.sensing.imu_calib import (load_body_pitch,load_gyro_bias,convert_sample)
 from src.sensing.mpu6050 import MPU6050
 from tools import run_pd_motor_scout as scout
@@ -362,7 +362,7 @@ class PDScoutTests(unittest.TestCase):
 
     def check_cli_candidate(self, candidate, kp, duty, *, previous_path=None, fixed_forward=False):
         ground_pd = candidate == 'ground-pd'
-        profile = (lambda index: (0 if index < 36 else 3.89, 0)) if ground_pd else None
+        profile = (lambda index: ((3.998,4.089,4.217)[index%3] if index<36 else 7.979,0)) if ground_pd else None
         clock,pi,_,sensor,_=self.devices(angle=3.89,profile=profile)
         manager=MagicMock();original=scout.run_trial
         label = 'fixed-forward' if fixed_forward else candidate
@@ -377,6 +377,7 @@ class PDScoutTests(unittest.TestCase):
         confirmation = {'kp': kp}
         if ground_pd:
             confirmation['ground_pd'] = True
+            confirmation['target_deg'] = 4.089
         if previous_path is None:
             args.append('--cold-boot-connected')
         else:
@@ -401,6 +402,7 @@ class PDScoutTests(unittest.TestCase):
         if ground_pd:
             self.assertTrue(all(0 < left == right <= .1 for left,right in commands))
             self.assertEqual(output.getvalue().count('GROUND_RELEASE_READY'),1)
+            self.assertIn('GROUND_REFERENCE_DEG: +4.089',output.getvalue())
         else:
             self.assertEqual(commands, [(duty, duty)] * 6)
         self.assertEqual(len(pi.sent),result['nonzero_commands'])
@@ -417,6 +419,7 @@ class PDScoutTests(unittest.TestCase):
         record = json.loads(Path(str(path)+'.json').read_text())
         self.assertEqual(record['schema'],scout.GROUND_RELEASE_SCHEMA)
         self.assertEqual(record['mode'], scout.GROUND_MODE)
+        self.assertEqual(record['controller_config']['pd']['target_deg'],4.089)
         self.assertEqual(record['start_authorization_kind'], scout.GROUND_AUTHORIZATION)
         self.assertEqual(record['power_sequence'], 'cold_boot_connected')
         self.assertIs(record['driver_end']['zero_command_confirmed'], True)
@@ -445,20 +448,24 @@ class PDScoutTests(unittest.TestCase):
     def test_ground_pd_backward_response_and_first_fault(self):
         config = load_config(ROOT/'config/pd_motor_scout_ground.json')
         def release(index):
-            return (0 if index<36 else -3.89,0)
+            return (4.089 if index<36 else .199,0)
         record,rows,pi,_,_,_,text=self.acquire(config=config,profile=release)
         active = [row for row in rows if row['phase']=='drive']
         self.assertEqual(len(pi.sent),len(active))
         self.assertGreater(len(active),0)
         for row, wave in zip(active,pi.sent):
+            self.assertGreater(float(row['theta_deg']),0)
             left,right=float(row['u_l']),float(row['u_r'])
             self.assertTrue(-.1 <= left < 0)
             self.assertEqual(left,right)
             audit_wave(wave,left,right)
         self.assertEqual(check_capture(self.store(record,text))['nonzero_commands'],len(active))
-        for failure in ('tilt','stale'):
-            with self.subTest(failure=failure):
-                record,_,pi,_,reads,_,_=self.acquire(config=config,profile=release,fault=failure,at=39)
+        for fault,fault_angle in (('tilt',15.089),('tilt',-6.911),('stale',None)):
+            with self.subTest(fault=fault,fault_angle=fault_angle):
+                def profile(index):
+                    return (fault_angle,0) if index==39 and fault_angle is not None else release(index)
+                record,_,pi,_,reads,_,_=self.acquire(config=config,profile=profile,
+                    fault='stale' if fault=='stale' else None,at=39)
                 self.assertEqual(record['status'],'void')
                 self.assertEqual(len(reads),40)
                 self.assertEqual(len(pi.sent),3)
@@ -471,7 +478,7 @@ class PDScoutTests(unittest.TestCase):
                                          (36,6.,'starting angle outside limit')):
             with self.subTest(release_at=release_at,angle=angle):
                 def profile(index):
-                    return (0 if index<release_at else angle,0)
+                    return (4.089 if index<release_at else 4.089+angle,0)
                 record,_,pi,_,_,_,_=self.acquire(config=config,profile=profile)
                 self.assertEqual(record['status'],'void')
                 self.assertIn(error,record['reason'])
@@ -483,10 +490,21 @@ class PDScoutTests(unittest.TestCase):
     def test_checker_retains_original_ground_scout_format(self):
         lifted = load_config(ROOT/'config/pd_motor_scout_kp015.json')
         ground = load_config(ROOT/'config/pd_motor_scout_ground.json')
+        ground.update(schema=GROUND_SCHEMA,pd=dict(ground['pd'],target_deg=0.))
         record,_,_,_,_,_,text=self.acquire(config=lifted)
         record.update(mode=scout.GROUND_MODE,start_authorization_kind=scout.GROUND_AUTHORIZATION,
                       controller_config=ground)
         self.assertEqual(check_capture(self.store(record,text))['samples'],69)
+
+        def release(index):
+            return (0 if index<36 else 3.89,0)
+        record,_,_,_,_,_,text=self.acquire(config=ground,profile=release)
+        self.assertEqual(check_capture(self.store(record,text))['samples'],129)
+
+    def test_ground_offset_rejects_an_unapproved_reference(self):
+        ground = load_config(ROOT/'config/pd_motor_scout_ground.json')
+        with self.assertRaisesRegex(ValueError,'target'):
+            validate_config(dict(ground,pd=dict(ground['pd'],target_deg=0.)))
 
     def test_fixed_forward_cli_uses_exact_duty_after_a_normal_pd_run(self):
         previous = self.check_cli_candidate('kp015', .015, .058)

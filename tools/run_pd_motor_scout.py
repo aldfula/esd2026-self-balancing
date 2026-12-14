@@ -18,7 +18,8 @@ import time
 from hw.limits import MOTOR_GROUND_RELEASE_TILT_DEG, MOTOR_GROUND_RELEASE_WAIT_S
 from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
 from src.control.pd_motor_scout import (
-    BASELINE_SCHEMA, GROUND_SCHEMA, KP015_SCHEMA, KP_BY_SCHEMA, PDScout, load_config, validate_config,
+    BASELINE_SCHEMA, GROUND_OFFSET_SCHEMA, GROUND_SCHEMAS, KP015_SCHEMA, KP_BY_SCHEMA, PDScout,
+    load_config, validate_config,
 )
 from src.sensing.complementary import finite_number
 from src.sensing.imu_calib import apply_body_pitch, apply_gyro_bias, load_body_pitch, load_gyro_bias
@@ -39,7 +40,7 @@ GROUND_AUTHORIZATION = 'student_tethered_ground_confirmation_before_preparation'
 CONFIGS = {
     'baseline': ('pd_motor_scout.json', BASELINE_SCHEMA),
     'kp015': ('pd_motor_scout_kp015.json', KP015_SCHEMA),
-    'ground-pd': ('pd_motor_scout_ground.json', GROUND_SCHEMA),
+    'ground-pd': ('pd_motor_scout_ground.json', GROUND_OFFSET_SCHEMA),
 }
 
 
@@ -63,7 +64,7 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
               previous_run=None,same_boot_stopped_reported=False,fixed_forward=False,
               clock=time.monotonic,sleep=time.sleep,notify=print,metadata=None):
     bias,body,caps,config=validate_pd_setup(bias,body,wiring,config)
-    ground_pd = config['schema'] == GROUND_SCHEMA
+    ground_pd = config['schema'] in GROUND_SCHEMAS
     if type(fixed_forward) is not bool or (fixed_forward and config['schema'] != BASELINE_SCHEMA):
         raise ValueError('fixed forward requires the baseline reference configuration')
     if ground_pd and previous_run is not None:
@@ -141,7 +142,7 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
         before=clock()
         probe=apply_body_pitch(apply_gyro_bias(read(),bias),body)
         elapsed=clock()-before
-        angle_ok=abs(probe['theta_deg']) <= caps['MOTOR_TEST_START_TILT_DEG']
+        angle_ok=abs(runtime.relative_tilt(probe['theta_deg'])) <= caps['MOTOR_TEST_START_TILT_DEG']
         time_ok=0 <= elapsed < command_deadline_s()
         record['initial_probe']=dict(sample=deepcopy(probe),read_convert_s=elapsed,
             angle_gate='PASS' if angle_ok else 'FAIL',timing_gate='PASS' if time_ok else 'FAIL')
@@ -168,14 +169,16 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
                     raise ValueError('sensor/host timing violation')
                 if ground_pd and record['release_trigger_t'] is None:
                     runtime.require_start(row)
+                    raw_tilt = abs(runtime.relative_tilt(row['theta_deg']))
+                    filtered_tilt = abs(runtime.relative_tilt(row['theta_filtered_deg']))
                     if t >= release_deadline:
                         raise ValueError('ground release timed out')
-                    if record['release_ready_t'] is not None and abs(row['theta_deg']) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                    if record['release_ready_t'] is not None and raw_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG:
                         record['release_trigger_t'] = t
                         end = acquired + caps['MOTOR_TEST_MAX_SECONDS']
                         last_sample = end - 2 * command_deadline_s()
                     else:
-                        if max(abs(row['theta_deg']),abs(row['theta_filtered_deg'])) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                        if max(raw_tilt,filtered_tilt) >= MOTOR_GROUND_RELEASE_TILT_DEG:
                             raise ValueError('hold the body within the upright release threshold until the ready signal')
                         if t >= 1. and record['release_ready_t'] is None:
                             record['release_ready_t'] = t
@@ -269,7 +272,7 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
 
 
 def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],previous_run=None,
-               fixed_forward=False,ground_pd=False):
+               fixed_forward=False,ground_pd=False,target_deg=0.):
     if previous_run is None:
         print_fn('All wiring completed with ALL power off; no motion since boot.')
         token = 'START_PD_ONCE'
@@ -285,7 +288,7 @@ def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],
                  'Hold the body near the provisional upright reference until GROUND_RELEASE_READY, '
                  'then release the support from clear of the wheels. '
                  'Authorize ONE tethered PD response window, <=10% each, <=0.3s budget. '
-                 f'Kp={kp:g} Kd=.002 target=0deg tau=.1s.')
+                 f'Kp={kp:g} Kd=.002 upright sensor angle={target_deg:+.3f}deg tau=.1s.')
     else:
         print_fn('Wheels clear and body fixed.')
     if fixed_forward:
@@ -332,10 +335,11 @@ def main():
             raise ValueError('PD configuration does not match the selected candidate')
         validate_pd_setup(bias,body,wiring,config)
         confirmation = {'kp': config['pd']['kp_duty_per_deg']}
-        if expected_schema == GROUND_SCHEMA:
+        if expected_schema in GROUND_SCHEMAS:
             if not args.cold_boot_connected:
                 raise ValueError('ground PD requires --cold-boot-connected')
             confirmation['ground_pd'] = True
+            confirmation['target_deg'] = config['pd']['target_deg']
         if args.fixed_forward_10:
             confirmation['fixed_forward'] = True
         if args.continue_from is not None:
@@ -378,6 +382,10 @@ def main():
         p=record['initial_probe']
         print(f"INITIAL_THETA_DEG: {p['sample']['theta_deg']:.6f} ANGLE_GATE: {p['angle_gate']} "
               f"READ_CONVERT_MS: {1000*p['read_convert_s']:.6f} TIMING_GATE: {p['timing_gate']}")
+        if record['mode'] == GROUND_MODE:
+            target_deg=record['controller_config']['pd']['target_deg']
+            print(f"GROUND_REFERENCE_DEG: {target_deg:+.3f} "
+                  f"INITIAL_RELATIVE_THETA_DEG: {p['sample']['theta_deg']-target_deg:+.6f}")
     print('Keep wiring unchanged; preserve logs. No automatic repeat/increase. '
           'Report both wheels, response direction and physical stop.')
     return 0 if record['status']=='complete' else 1

@@ -14,7 +14,7 @@ import sys
 
 from hw.limits import MOTOR_GROUND_RELEASE_TILT_DEG, MOTOR_GROUND_RELEASE_WAIT_S
 from src.control.pd import pd_terms
-from src.control.pd_motor_scout import BASELINE_SCHEMA, GROUND_SCHEMA
+from src.control.pd_motor_scout import BASELINE_SCHEMA, GROUND_OFFSET_SCHEMA, GROUND_SCHEMAS
 from src.sensing.complementary import ComplementaryPitch, finite_number
 from src.sensing.imu_calib import (RAW_FIELDS,UNIT_FIELDS,CORRECTED_FIELDS,
     convert_sample,apply_gyro_bias,apply_body_pitch)
@@ -98,8 +98,12 @@ def validate_rows(rows,record):
                                          record['wiring'],record['controller_config'])
     if fixed_forward and config['schema'] != BASELINE_SCHEMA:
         raise ValueError('invalid fixed forward reference configuration')
-    if ground_pd != (config['schema'] == GROUND_SCHEMA):
+    if ground_pd != (config['schema'] in GROUND_SCHEMAS):
         raise ValueError('ground PD command mode/configuration mismatch')
+    if config['schema'] == GROUND_OFFSET_SCHEMA and not release_start:
+        raise ValueError('ground offset requires the release log schema')
+    gains=config['pd']
+    target=gains['target_deg']
     if record['limits']!=caps:raise ValueError('recorded limit snapshot mismatch')
     if finite_number(record['vbat'],'voltage')<=0:raise ValueError('invalid voltage')
     regs={k:v for k,(_,v) in REGISTERS.items()};regs['WHO_AM_I']=0x68
@@ -137,7 +141,7 @@ def validate_rows(rows,record):
     if (set(probe)!={'sample','read_convert_s','angle_gate','timing_gate'} or
             probe['angle_gate']!='PASS' or probe['timing_gate']!='PASS' or
             not 0<=finite_number(probe['read_convert_s'],'probe time')<.05 or
-            abs(sample_check(probe['sample'],True)['theta_deg'])>5):
+            abs(sample_check(probe['sample'],True)['theta_deg']-target)>5):
         raise ValueError('initial probe rejected')
     fusion=ComplementaryPitch(config['tau_s'],30.)
     times,sends,ends=[],[],[]
@@ -146,7 +150,6 @@ def validate_rows(rows,record):
     changes=updates=nonzero=0
     seen_ready=seen_drive=seen_post=False
     first_post=None
-    gains=config['pd']
     for index,row in enumerate(rows):
         if (set(row)!=set(FIELDS) or row['tick']!=str(index) or row['valid']!='1' or
                 row['error']!='' or row['i2c_err']!='0'):
@@ -159,10 +162,12 @@ def validate_rows(rows,record):
             raise ValueError('host timing violation')
         dt=None if previous is None else t-previous
         filtered=fusion.update(sample['theta_deg'],sample['gyro_dps'],dt)
-        if max(abs(filtered),abs(sample['theta_deg']))>10:
+        raw_tilt=abs(sample['theta_deg']-target)
+        max_tilt=max(abs(filtered-target),raw_tilt)
+        if max_tilt>10:
             raise ValueError('raw/filtered tilt cutoff exceeded')
         terms=pd_terms(filtered,sample['gyro_dps'],kp=gains['kp_duty_per_deg'],
-                       kd=gains['kd_duty_per_dps'],target_deg=gains['target_deg'])
+                       kd=gains['kd_duty_per_dps'],target_deg=target)
         limited=max(-.1,min(.1,terms['u_request']))
         for key,value in dict(theta_filtered_deg=filtered,dt_s=0. if dt is None else dt,
                 **terms,u_limited=limited).items():equal(row[key],value,key)
@@ -175,10 +180,10 @@ def validate_rows(rows,record):
         if row['wheel_l']!='' or row['wheel_r']!='':raise ValueError('wheel speed was not measured')
         phase=row['phase']
         if phase=='drive':
-            if seen_post or not drive_start<=t<drive_end or (not seen_drive and max(abs(filtered),abs(sample['theta_deg']))>5):
+            if seen_post or not drive_start<=t<drive_end or (not seen_drive and max_tilt>5):
                 raise ValueError('drive window/starting angle violation')
             if release_start and not seen_drive:
-                if not seen_ready or abs(sample['theta_deg']) < MOTOR_GROUND_RELEASE_TILT_DEG:
+                if not seen_ready or raw_tilt < MOTOR_GROUND_RELEASE_TILT_DEG:
                     raise ValueError('ground drive began without an upright ready row and release crossing')
                 equal(t,drive_start,'ground trigger time')
             seen_drive=True
@@ -199,13 +204,13 @@ def validate_rows(rows,record):
             equal(row['u_l'],0,'stopped M1');equal(row['u_r'],0,'stopped M2')
             if row['command_t']!='' or row['wave_end_bound_s']!='':raise ValueError('stopped row has command')
             if phase=='baseline':
-                if seen_drive or seen_post or not t<1. or max(abs(filtered),abs(sample['theta_deg']))>5:
+                if seen_drive or seen_post or not t<1. or max_tilt>5:
                     raise ValueError('baseline gate violation')
-                if release_start and max(abs(filtered),abs(sample['theta_deg'])) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                if release_start and max_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG:
                     raise ValueError('body left upright before ground release ready')
             elif phase=='await_release':
                 if (not release_start or seen_drive or seen_post or not 1.<=t<drive_start or
-                        max(abs(filtered),abs(sample['theta_deg'])) >= MOTOR_GROUND_RELEASE_TILT_DEG):
+                        max_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG):
                     raise ValueError('invalid ground release wait row')
                 if not seen_ready:
                     equal(t,ready,'ground ready time')

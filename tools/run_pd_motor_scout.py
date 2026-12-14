@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Student-operated, wheels-clear, one-window PD response scout.
+"""Student-operated, wheels-clear, one-window motor response scout.
 
 Import/help are inert. This tool does not demonstrate free balancing or adopt
 the provisional body frame as a measured balance point. No gain overrides.
@@ -28,6 +28,10 @@ from tools.run_motor_sequence import require_stop
 
 PD_FIELDS = ('theta_filtered_deg','dt_s','alpha','p_term','d_term','u_request','u_limited','saturated')
 FIELDS = SCOUT_FIELDS+PD_FIELDS
+PD_MODE = 'supervised_pd_response_scout'
+FIXED_FORWARD_MODE = 'supervised_fixed_forward_response_scout'
+PD_AUTHORIZATION = 'student_pd_confirmation_before_preparation'
+FIXED_FORWARD_AUTHORIZATION = 'student_fixed_forward_confirmation_before_preparation'
 CONFIGS = {
     'baseline': ('pd_motor_scout.json', BASELINE_SCHEMA),
     'kp015': ('pd_motor_scout_kp015.json', KP015_SCHEMA),
@@ -51,9 +55,11 @@ def validate_pd_setup(bias,body,wiring,config):
 
 def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
               pd_confirmed=False,cold_boot_no_motion_reported=False,
-              previous_run=None,same_boot_stopped_reported=False,
+              previous_run=None,same_boot_stopped_reported=False,fixed_forward=False,
               clock=time.monotonic,sleep=time.sleep,notify=print,metadata=None):
     bias,body,caps,config=validate_pd_setup(bias,body,wiring,config)
+    if type(fixed_forward) is not bool or (fixed_forward and config['schema'] != BASELINE_SCHEMA):
+        raise ValueError('fixed forward requires the baseline reference configuration')
     if pd_confirmed is not True:
         raise ValueError('explicit PD scout authorization required')
     if previous_run is None:
@@ -67,12 +73,13 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
         raise ValueError('positive manual voltage required')
     runtime=PDScout(bias,body,config,caps)
     record=metadata if metadata is not None else {}
-    record.update(schema='pd-motor-scout-v1',mode='supervised_pd_response_scout',
+    record.update(schema='pd-motor-scout-v1',mode=FIXED_FORWARD_MODE if fixed_forward else PD_MODE,
         status='running',reason='',pd_confirmed=True,control_ready=False,balance_validated=False,
         power_sequence='cold_boot_connected',cold_boot_no_motion_reported=True,
         boot_observation_source='student_report',boot_observation_scope='before_program_only',
         boot_gpio_waveform_measured=False,pre_program_output_limit_verified=False,
-        prepared_under_isolation=False,start_authorization_kind='student_pd_confirmation_before_preparation',
+        prepared_under_isolation=False,start_authorization_kind=(
+            FIXED_FORWARD_AUTHORIZATION if fixed_forward else PD_AUTHORIZATION),
         preparation_seconds=PREPARATION_SECONDS,preparation_completed=False,preparation_elapsed_s=None,
         rate_hz=SAMPLE_RATE_HZ,sensor_rate_hz=100.,seconds=2.+caps['MOTOR_TEST_MAX_SECONDS'],
         target_samples=round((2.+caps['MOTOR_TEST_MAX_SECONDS'])*SAMPLE_RATE_HZ),samples=0,
@@ -150,7 +157,8 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
                     if not driver.armed:
                         runtime.require_start(row)
                         driver.arm(student_present=True)
-                    command=row['u_limited']
+                    # Preserve the PD trace as a reference while selecting the explicit test duty.
+                    command=caps['MOTOR_TEST_DUTY'] if fixed_forward else row['u_limited']
                     state=driver.update(command,command,row['theta_deg'],
                                         sample_time_s=acquired,sensor_ok=True)
                     sent=clock()
@@ -159,6 +167,8 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
                             any(abs(x)>abs(command) or x*command<0 for x in q) or
                             sent+command_deadline_s()>end):
                         raise ValueError('PD command or finite waveform budget violation')
+                    if fixed_forward and q != (command,command):
+                        raise ValueError('fixed forward command did not apply exactly on both channels')
                     row.update(u_l=q[0],u_r=q[1],command_t=sent-epoch,
                                wave_end_bound_s=sent-epoch+command_deadline_s())
                     record['drive_updates']+=1
@@ -225,7 +235,8 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
     return record
 
 
-def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],previous_run=None):
+def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],previous_run=None,
+               fixed_forward=False):
     if previous_run is None:
         print_fn('All wiring completed with ALL power off; no motion since boot.')
         token = 'START_PD_ONCE'
@@ -235,19 +246,27 @@ def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],
         token = 'CONTINUE_PD_ONCE'
     print_fn('Wheels clear, body fixed, fuse/battery protection and reachable cutoff required. '
              'Exclusive daemon use; no other motor program. Keep powered wiring unchanged.')
-    print_fn('Authorize ONE provisional PD response scout on BOTH motors, <=10% each, <=0.3s budget. '
-             f'Kp={kp:g} Kd=.002 target=0deg tau=.1s. This is not free balancing. '
-             '10 seconds preparation after confirmation, no further typing. '
+    if fixed_forward:
+        token = 'START_FIXED_FORWARD_10_ONCE'
+        print_fn('Authorize ONE fixed forward response scout on BOTH motors, +10% each, <=0.3s budget. '
+                 'PD values are recorded for reference only.')
+    else:
+        print_fn('Authorize ONE provisional PD response scout on BOTH motors, <=10% each, <=0.3s budget. '
+                 f'Kp={kp:g} Kd=.002 target=0deg tau=.1s. This is not free balancing.')
+    print_fn('10 seconds preparation after confirmation, no further typing. '
              'Cut power on unexpected motion or stop failure. Pre-program GPIO is not measured or guaranteed.')
-    return input_fn(f'Confirm the conditions above and one PD scout; type {token}: ') == token
+    return input_fn(f'Confirm the conditions above and one scout; type {token}: ') == token
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--vbat',type=float,required=True)
-    parser.add_argument('--candidate', choices=CONFIGS, default='baseline',
-                        help='select a fixed PD candidate (default: baseline)')
+    command = parser.add_mutually_exclusive_group()
+    command.add_argument('--candidate', choices=CONFIGS, default='baseline',
+                         help='select a PD candidate (default: baseline)')
+    command.add_argument('--fixed-forward-10', action='store_true',
+                         help='one fixed +10%% forward command window on both motors')
     parser.add_argument('--student-present',action='store_true')
     startup = parser.add_mutually_exclusive_group(required=True)
     startup.add_argument('--cold-boot-connected',action='store_true')
@@ -271,6 +290,8 @@ def main():
             raise ValueError('PD configuration does not match the selected candidate')
         validate_pd_setup(bias,body,wiring,config)
         confirmation = {'kp': config['pd']['kp_duty_per_deg']}
+        if args.fixed_forward_10:
+            confirmation['fixed_forward'] = True
         if args.continue_from is not None:
             from tools.check_pd_motor_scout import check_capture
             previous_run = validate_previous_run_name(args.continue_from.name)
@@ -297,6 +318,7 @@ def main():
                         vbat=args.vbat,driver_factory=lambda:MDD3AGPIO(wiring,student_present=True),
                         pd_confirmed=True,cold_boot_no_motion_reported=args.cold_boot_connected,
                         previous_run=confirmation.get('previous_run'),
+                        fixed_forward=args.fixed_forward_10,
                         same_boot_stopped_reported=args.continue_from is not None,metadata=record,
                         notify=lambda text:print(text,flush=True))
             except Exception as exc:record.update(status='void',reason=f'{type(exc).__name__}: {exc}')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a PD response scout; physical response remains student-observed."""
+"""Validate a motor response scout; physical response remains student-observed."""
 
 import argparse
 import csv
@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from src.control.pd import pd_terms
+from src.control.pd_motor_scout import BASELINE_SCHEMA
 from src.sensing.complementary import ComplementaryPitch, finite_number
 from src.sensing.imu_calib import (RAW_FIELDS,UNIT_FIELDS,CORRECTED_FIELDS,
     convert_sample,apply_gyro_bias,apply_body_pitch)
@@ -20,18 +21,28 @@ from src.sensing.mpu6050 import REGISTERS
 from tools.check_motor_scout import unique
 from tools.run_motor_scout import ROOT
 from tools.run_motor_sequence import require_stop
-from tools.run_pd_motor_scout import FIELDS,validate_pd_setup,validate_previous_run_name
+from tools.run_pd_motor_scout import (
+    FIELDS, FIXED_FORWARD_AUTHORIZATION, FIXED_FORWARD_MODE, PD_AUTHORIZATION, PD_MODE,
+    validate_pd_setup, validate_previous_run_name,
+)
 
 
 def validate_rows(rows,record):
-    expected=dict(schema='pd-motor-scout-v1',mode='supervised_pd_response_scout',status='complete',reason='',
+    expected=dict(schema='pd-motor-scout-v1',status='complete',reason='',
         boot_observation_source='student_report',preparation_seconds=10,
-        start_authorization_kind='student_pd_confirmation_before_preparation',rate_hz=30.,sensor_rate_hz=100.,
+        rate_hz=30.,sensor_rate_hz=100.,
         seconds=2.3,baseline_s=1.,post_s=1.,vbat_source='manual_pre_run',i2c_err=0,stop_errors=[],
         motor_interface='pigpio_one_shot_wave',command_kind='daemon_ack_not_physical_measurement',
         wave_window_s=.05,physical_verdict='pending_student_observation')
     if not isinstance(record,dict) or any(record.get(k)!=v for k,v in expected.items()):
         raise ValueError('PD scout state/settings mismatch')
+    mode = record.get('mode')
+    if mode not in (PD_MODE,FIXED_FORWARD_MODE):
+        raise ValueError('unknown scout command mode')
+    fixed_forward = mode == FIXED_FORWARD_MODE
+    authorization = FIXED_FORWARD_AUTHORIZATION if fixed_forward else PD_AUTHORIZATION
+    if record.get('start_authorization_kind') != authorization:
+        raise ValueError('scout command mode authorization mismatch')
     sequence = record.get('power_sequence')
     if sequence == 'cold_boot_connected':
         if (record.get('cold_boot_no_motion_reported') is not True or
@@ -57,6 +68,8 @@ def validate_rows(rows,record):
         raise ValueError('full PD scout path/count mismatch')
     bias,body,caps,config=validate_pd_setup(record['gyro_bias'],record['body_pitch'],
                                          record['wiring'],record['controller_config'])
+    if fixed_forward and config['schema'] != BASELINE_SCHEMA:
+        raise ValueError('invalid fixed forward reference configuration')
     if record['limits']!=caps:raise ValueError('recorded limit snapshot mismatch')
     if finite_number(record['vbat'],'voltage')<=0:raise ValueError('invalid voltage')
     regs={k:v for k,(_,v) in REGISTERS.items()};regs['WHO_AM_I']=0x68
@@ -135,8 +148,11 @@ def validate_rows(rows,record):
             if seen_post or not 1.<=t<1.2 or (not seen_drive and max(abs(filtered),abs(sample['theta_deg']))>5):
                 raise ValueError('drive window/starting angle violation')
             seen_drive=True
-            width=int((abs(Decimal(str(limited)))*1000).to_integral_value(rounding=ROUND_FLOOR))
-            quantized=(-1 if limited<0 else 1)*width/1000
+            if fixed_forward:
+                quantized=caps['MOTOR_TEST_DUTY']
+            else:
+                width=int((abs(Decimal(str(limited)))*1000).to_integral_value(rounding=ROUND_FLOOR))
+                quantized=(-1 if limited<0 else 1)*width/1000
             equal(row['u_l'],quantized,'quantized M1')
             equal(row['u_r'],quantized,'quantized M2')
             send,bound=(finite_number(float(row[k]),k) for k in ('command_t','wave_end_bound_s'))

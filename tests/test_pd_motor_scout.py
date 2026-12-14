@@ -79,7 +79,8 @@ class PDScoutTests(unittest.TestCase):
         sensor.read=read
         return clock,pi,bus,sensor,reads
 
-    def acquire(self,notify=None,failures=None,queue_fail=None,advance_preparation=True,**options):
+    def acquire(self,notify=None,failures=None,queue_fail=None,advance_preparation=True,
+                fixed_forward=False,**options):
         clock,pi,bus,sensor,reads=self.devices(**options)
         stream=io.StringIO(newline='');drivers=[];messages=[]
         def factory():
@@ -101,6 +102,7 @@ class PDScoutTests(unittest.TestCase):
         with patch.object(scout.CSVWriter,'put',put):
             record=scout.run_trial(sensor,stream,bias=self.bias,body=self.body,wiring=self.wiring,
                 config=self.config,vbat=11.28,driver_factory=factory,pd_confirmed=True,
+                fixed_forward=fixed_forward,
                 cold_boot_no_motion_reported=True,clock=clock,sleep=sleep,notify=message)
         self.assertTrue(drivers[0].closed);self.assertFalse(drivers[0].armed)
         rows=list(csv.DictReader(io.StringIO(stream.getvalue())))
@@ -357,10 +359,11 @@ class PDScoutTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.check_cli_candidate(candidate, kp, duty)
 
-    def check_cli_candidate(self, candidate, kp, duty, *, previous_path=None):
+    def check_cli_candidate(self, candidate, kp, duty, *, previous_path=None, fixed_forward=False):
         clock,pi,_,sensor,_=self.devices(angle=3.89)
         manager=MagicMock();original=scout.run_trial
-        path=Path(self.directory.name)/f'cli-{candidate}.csv'
+        label = 'fixed-forward' if fixed_forward else candidate
+        path=Path(self.directory.name)/f'cli-{label}.csv'
         def run(sensor_arg,stream,**kwargs):
             def sleep(delay):pi.advance_us(round(delay*1_000_000));time.sleep(0)
             kwargs.update(clock=clock,sleep=sleep)
@@ -374,7 +377,10 @@ class PDScoutTests(unittest.TestCase):
         else:
             args.extend(('--continue-from', str(previous_path)))
             confirmation['previous_run'] = previous_path.name
-        if candidate is not None:
+        if fixed_forward:
+            args.append('--fixed-forward-10')
+            confirmation['fixed_forward'] = True
+        elif candidate is not None:
             args.extend(('--candidate', candidate))
         with patch.object(sys,'argv',args),patch.dict(sys.modules,{'smbus2':SimpleNamespace(SMBus=Mock(return_value=manager))}), \
                 patch.object(scout,'MPU6050',return_value=sensor),patch.object(scout,'MDD3AGPIO',side_effect=driver), \
@@ -395,6 +401,43 @@ class PDScoutTests(unittest.TestCase):
         run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         return path
+
+    def test_fixed_forward_cli_uses_exact_duty_after_a_normal_pd_run(self):
+        previous = self.check_cli_candidate('kp015', .015, .058)
+        path = self.check_cli_candidate(None, .01, .1, previous_path=previous, fixed_forward=True)
+        record = json.loads(Path(str(path)+'.json').read_text())
+        self.assertEqual(record['mode'], scout.FIXED_FORWARD_MODE)
+        self.assertEqual(record['start_authorization_kind'], scout.FIXED_FORWARD_AUTHORIZATION)
+        self.assertEqual(record['previous_pd_run'], previous.name)
+        self.assertIs(record['driver_end']['zero_command_confirmed'], True)
+        self.assertLessEqual(check_capture(path)['command_span_bound_s'], .3)
+
+    def test_fixed_forward_requires_its_own_confirmation(self):
+        for response, accepted in [('START_PD_ONCE', False), ('CONTINUE_PD_ONCE', False),
+                                   ('START_FIXED_FORWARD_10_ONCE', True)]:
+            self.assertIs(scout.confirm_pd(lambda _: response, lambda _: None,
+                                           previous_run='pd-r05.csv', fixed_forward=True), accepted)
+
+    def test_fixed_forward_stops_at_first_sensor_fault(self):
+        record,_,pi,_,reads,_,_=self.acquire(fixed_forward=True,at=34,fault='stale')
+        self.assertEqual(record['status'],'void')
+        self.assertEqual(len(reads),35)
+        self.assertEqual(len(pi.sent),3)
+        self.assertTrue(record['fault_latched'])
+        self.assertTrue(record['driver_end']['zero_command_confirmed'])
+        self.assertFalse(any(pi.state.values()))
+
+    def test_fixed_forward_checker_rejects_changed_duty_and_mode(self):
+        record,rows,_,_,_,_,_=self.acquire(fixed_forward=True,angle=-2)
+        active = next(row for row in rows if row['phase']=='drive')
+        self.assertEqual((float(active['u_l']),float(active['u_r'])),(.1,.1))
+        self.assertLess(float(active['u_limited']),0)
+        with self.assertRaisesRegex(ValueError,'authorization mismatch'):
+            scout_record = dict(record,mode=scout.PD_MODE)
+            validate_rows(rows,scout_record)
+        active['u_l'] = '0.065'
+        with self.assertRaisesRegex(ValueError,'quantized M1'):
+            validate_rows(rows,record)
 
     def test_same_boot_cli_accepts_a_verified_cold_boot_run_and_records_its_scope(self):
         previous = self.check_cli_candidate(None, .01, .038)

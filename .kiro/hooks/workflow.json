@@ -1,0 +1,25 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "workflow-session-start",
+      "description": "Inject AGENTS.md session reminders, run a safe fast-forward pull, and report commit count since last handoff close. Shares logic with the Codex hook.",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "python3 .kiro/hooks/workflow.py"
+      },
+      "timeout": 30
+    },
+    {
+      "name": "workflow-prompt-record",
+      "description": "Record each student prompt (redacted) to the local per-session log, per AGENTS.md section 6-1. Shares logic with the Codex hook.",
+      "trigger": "UserPromptSubmit",
+      "action": {
+        "type": "command",
+        "command": "python3 .kiro/hooks/workflow.py"
+      },
+      "timeout": 10
+    }
+  ]
+}

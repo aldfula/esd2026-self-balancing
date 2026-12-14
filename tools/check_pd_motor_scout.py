@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from src.control.pd import pd_terms
-from src.control.pd_motor_scout import BASELINE_SCHEMA
+from src.control.pd_motor_scout import BASELINE_SCHEMA, GROUND_SCHEMA
 from src.sensing.complementary import ComplementaryPitch, finite_number
 from src.sensing.imu_calib import (RAW_FIELDS,UNIT_FIELDS,CORRECTED_FIELDS,
     convert_sample,apply_gyro_bias,apply_body_pitch)
@@ -22,7 +22,8 @@ from tools.check_motor_scout import unique
 from tools.run_motor_scout import ROOT
 from tools.run_motor_sequence import require_stop
 from tools.run_pd_motor_scout import (
-    FIELDS, FIXED_FORWARD_AUTHORIZATION, FIXED_FORWARD_MODE, PD_AUTHORIZATION, PD_MODE,
+    FIELDS, FIXED_FORWARD_AUTHORIZATION, FIXED_FORWARD_MODE, GROUND_AUTHORIZATION, GROUND_MODE,
+    PD_AUTHORIZATION, PD_MODE,
     validate_pd_setup, validate_previous_run_name,
 )
 
@@ -36,14 +37,18 @@ def validate_rows(rows,record):
         wave_window_s=.05,physical_verdict='pending_student_observation')
     if not isinstance(record,dict) or any(record.get(k)!=v for k,v in expected.items()):
         raise ValueError('PD scout state/settings mismatch')
+    authorizations = {PD_MODE: PD_AUTHORIZATION, FIXED_FORWARD_MODE: FIXED_FORWARD_AUTHORIZATION,
+                      GROUND_MODE: GROUND_AUTHORIZATION}
     mode = record.get('mode')
-    if mode not in (PD_MODE,FIXED_FORWARD_MODE):
+    if not isinstance(mode, str) or mode not in authorizations:
         raise ValueError('unknown scout command mode')
     fixed_forward = mode == FIXED_FORWARD_MODE
-    authorization = FIXED_FORWARD_AUTHORIZATION if fixed_forward else PD_AUTHORIZATION
-    if record.get('start_authorization_kind') != authorization:
+    ground_pd = mode == GROUND_MODE
+    if record.get('start_authorization_kind') != authorizations[mode]:
         raise ValueError('scout command mode authorization mismatch')
     sequence = record.get('power_sequence')
+    if ground_pd and sequence != 'cold_boot_connected':
+        raise ValueError('ground PD requires a new cold-boot observation')
     if sequence == 'cold_boot_connected':
         if (record.get('cold_boot_no_motion_reported') is not True or
                 record.get('boot_observation_scope') != 'before_program_only' or
@@ -70,6 +75,8 @@ def validate_rows(rows,record):
                                          record['wiring'],record['controller_config'])
     if fixed_forward and config['schema'] != BASELINE_SCHEMA:
         raise ValueError('invalid fixed forward reference configuration')
+    if ground_pd != (config['schema'] == GROUND_SCHEMA):
+        raise ValueError('ground PD command mode/configuration mismatch')
     if record['limits']!=caps:raise ValueError('recorded limit snapshot mismatch')
     if finite_number(record['vbat'],'voltage')<=0:raise ValueError('invalid voltage')
     regs={k:v for k,(_,v) in REGISTERS.items()};regs['WHO_AM_I']=0x68

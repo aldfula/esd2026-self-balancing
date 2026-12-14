@@ -13,7 +13,10 @@ from src.sensing.mpu6050 import SAMPLE_RATE_HZ
 
 BASELINE_SCHEMA = 'pd-motor-scout-config-v1'
 KP015_SCHEMA = 'pd-motor-scout-kp015-config-v1'
-KP_BY_SCHEMA = {BASELINE_SCHEMA: .01, KP015_SCHEMA: .015}
+GROUND_SCHEMA = 'pd-motor-scout-ground-config-v1'
+KP_BY_SCHEMA = {BASELINE_SCHEMA: .01, KP015_SCHEMA: .015, GROUND_SCHEMA: .015}
+GROUND_CONFIG_MODE = 'student_supervised_tethered_ground_only'
+GROUND_REFERENCE = 'provisional_relative_angle_for_tethered_ground_response_scout_only'
 
 
 def validate_config(config):
@@ -22,9 +25,12 @@ def validate_config(config):
             'forward_signs','balance_validated','evidence'}:
         raise ValueError('invalid PD scout configuration fields')
     schema = config['schema']
-    if (not isinstance(schema, str) or schema not in KP_BY_SCHEMA or
-            config['mode'] != 'student_supervised_wheels_clear_only' or
-            config['body_reference_use'] != 'provisional_relative_angle_for_supervised_response_scout_only' or
+    if not isinstance(schema, str) or schema not in KP_BY_SCHEMA:
+        raise ValueError('explicit provisional supervised PD configuration required')
+    mode = GROUND_CONFIG_MODE if schema == GROUND_SCHEMA else 'student_supervised_wheels_clear_only'
+    reference = (GROUND_REFERENCE if schema == GROUND_SCHEMA else
+                 'provisional_relative_angle_for_supervised_response_scout_only')
+    if (config['mode'] != mode or config['body_reference_use'] != reference or
             config['balance_validated'] is not False):
         raise ValueError('explicit provisional supervised PD configuration required')
     if finite_number(config['rate_hz'],'rate') != 30 or finite_number(config['tau_s'],'tau') != .1:

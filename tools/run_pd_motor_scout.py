@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Student-operated, wheels-clear, one-window motor response scout.
+"""Student-operated, one-window motor response scout.
 
 Import/help are inert. This tool does not demonstrate free balancing or adopt
 the provisional body frame as a measured balance point. No gain overrides.
@@ -17,7 +17,7 @@ import time
 
 from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
 from src.control.pd_motor_scout import (
-    BASELINE_SCHEMA, KP015_SCHEMA, KP_BY_SCHEMA, PDScout, load_config, validate_config,
+    BASELINE_SCHEMA, GROUND_SCHEMA, KP015_SCHEMA, KP_BY_SCHEMA, PDScout, load_config, validate_config,
 )
 from src.sensing.complementary import finite_number
 from src.sensing.imu_calib import apply_body_pitch, apply_gyro_bias, load_body_pitch, load_gyro_bias
@@ -30,11 +30,14 @@ PD_FIELDS = ('theta_filtered_deg','dt_s','alpha','p_term','d_term','u_request','
 FIELDS = SCOUT_FIELDS+PD_FIELDS
 PD_MODE = 'supervised_pd_response_scout'
 FIXED_FORWARD_MODE = 'supervised_fixed_forward_response_scout'
+GROUND_MODE = 'supervised_tethered_ground_pd_response_scout'
 PD_AUTHORIZATION = 'student_pd_confirmation_before_preparation'
 FIXED_FORWARD_AUTHORIZATION = 'student_fixed_forward_confirmation_before_preparation'
+GROUND_AUTHORIZATION = 'student_tethered_ground_confirmation_before_preparation'
 CONFIGS = {
     'baseline': ('pd_motor_scout.json', BASELINE_SCHEMA),
     'kp015': ('pd_motor_scout_kp015.json', KP015_SCHEMA),
+    'ground-pd': ('pd_motor_scout_ground.json', GROUND_SCHEMA),
 }
 
 
@@ -58,8 +61,11 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
               previous_run=None,same_boot_stopped_reported=False,fixed_forward=False,
               clock=time.monotonic,sleep=time.sleep,notify=print,metadata=None):
     bias,body,caps,config=validate_pd_setup(bias,body,wiring,config)
+    ground_pd = config['schema'] == GROUND_SCHEMA
     if type(fixed_forward) is not bool or (fixed_forward and config['schema'] != BASELINE_SCHEMA):
         raise ValueError('fixed forward requires the baseline reference configuration')
+    if ground_pd and previous_run is not None:
+        raise ValueError('ground PD requires a new cold-boot observation after preparing the ground setup')
     if pd_confirmed is not True:
         raise ValueError('explicit PD scout authorization required')
     if previous_run is None:
@@ -73,13 +79,17 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
         raise ValueError('positive manual voltage required')
     runtime=PDScout(bias,body,config,caps)
     record=metadata if metadata is not None else {}
-    record.update(schema='pd-motor-scout-v1',mode=FIXED_FORWARD_MODE if fixed_forward else PD_MODE,
+    mode, authorization = PD_MODE, PD_AUTHORIZATION
+    if fixed_forward:
+        mode, authorization = FIXED_FORWARD_MODE, FIXED_FORWARD_AUTHORIZATION
+    elif ground_pd:
+        mode, authorization = GROUND_MODE, GROUND_AUTHORIZATION
+    record.update(schema='pd-motor-scout-v1',mode=mode,
         status='running',reason='',pd_confirmed=True,control_ready=False,balance_validated=False,
         power_sequence='cold_boot_connected',cold_boot_no_motion_reported=True,
         boot_observation_source='student_report',boot_observation_scope='before_program_only',
         boot_gpio_waveform_measured=False,pre_program_output_limit_verified=False,
-        prepared_under_isolation=False,start_authorization_kind=(
-            FIXED_FORWARD_AUTHORIZATION if fixed_forward else PD_AUTHORIZATION),
+        prepared_under_isolation=False,start_authorization_kind=authorization,
         preparation_seconds=PREPARATION_SECONDS,preparation_completed=False,preparation_elapsed_s=None,
         rate_hz=SAMPLE_RATE_HZ,sensor_rate_hz=100.,seconds=2.+caps['MOTOR_TEST_MAX_SECONDS'],
         target_samples=round((2.+caps['MOTOR_TEST_MAX_SECONDS'])*SAMPLE_RATE_HZ),samples=0,
@@ -236,7 +246,7 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
 
 
 def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],previous_run=None,
-               fixed_forward=False):
+               fixed_forward=False,ground_pd=False):
     if previous_run is None:
         print_fn('All wiring completed with ALL power off; no motion since boot.')
         token = 'START_PD_ONCE'
@@ -244,13 +254,21 @@ def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],
         print_fn(f'Previous PD log checked: {previous_run!r}. Confirm the same boot and power, '
                  'unchanged wiring and support, both wheels stopped now, and no intervening motor run.')
         token = 'CONTINUE_PD_ONCE'
-    print_fn('Wheels clear, body fixed, fuse/battery protection and reachable cutoff required. '
+    print_fn('Fuse/battery protection and reachable cutoff required. '
              'Exclusive daemon use; no other motor program. Keep powered wiring unchanged.')
+    if ground_pd:
+        token = 'START_TETHERED_GROUND_PD_ONCE'
+        print_fn('Both wheels on the floor, with a secured fall restraint. Keep hands clear of the wheels. '
+                 'Confirm the body is near the provisional upright reference and has room for limited motion. '
+                 'Authorize ONE tethered PD response window, <=10% each, <=0.3s budget. '
+                 f'Kp={kp:g} Kd=.002 target=0deg tau=.1s.')
+    else:
+        print_fn('Wheels clear and body fixed.')
     if fixed_forward:
         token = 'START_FIXED_FORWARD_10_ONCE'
         print_fn('Authorize ONE fixed forward response scout on BOTH motors, +10% each, <=0.3s budget. '
                  'PD values are recorded for reference only.')
-    else:
+    elif not ground_pd:
         print_fn('Authorize ONE provisional PD response scout on BOTH motors, <=10% each, <=0.3s budget. '
                  f'Kp={kp:g} Kd=.002 target=0deg tau=.1s. This is not free balancing.')
     print_fn('10 seconds preparation after confirmation, no further typing. '
@@ -290,6 +308,10 @@ def main():
             raise ValueError('PD configuration does not match the selected candidate')
         validate_pd_setup(bias,body,wiring,config)
         confirmation = {'kp': config['pd']['kp_duty_per_deg']}
+        if expected_schema == GROUND_SCHEMA:
+            if not args.cold_boot_connected:
+                raise ValueError('ground PD requires --cold-boot-connected')
+            confirmation['ground_pd'] = True
         if args.fixed_forward_10:
             confirmation['fixed_forward'] = True
         if args.continue_from is not None:

@@ -80,7 +80,7 @@ class PDScoutTests(unittest.TestCase):
         return clock,pi,bus,sensor,reads
 
     def acquire(self,notify=None,failures=None,queue_fail=None,advance_preparation=True,
-                fixed_forward=False,**options):
+                fixed_forward=False,config=None,**options):
         clock,pi,bus,sensor,reads=self.devices(**options)
         stream=io.StringIO(newline='');drivers=[];messages=[]
         def factory():
@@ -101,7 +101,8 @@ class PDScoutTests(unittest.TestCase):
             return original(writer,row)
         with patch.object(scout.CSVWriter,'put',put):
             record=scout.run_trial(sensor,stream,bias=self.bias,body=self.body,wiring=self.wiring,
-                config=self.config,vbat=11.28,driver_factory=factory,pd_confirmed=True,
+                config=self.config if config is None else config,
+                vbat=11.28,driver_factory=factory,pd_confirmed=True,
                 fixed_forward=fixed_forward,
                 cold_boot_no_motion_reported=True,clock=clock,sleep=sleep,notify=message)
         self.assertTrue(drivers[0].closed);self.assertFalse(drivers[0].armed)
@@ -372,6 +373,8 @@ class PDScoutTests(unittest.TestCase):
                                           lock_path=str(Path(self.directory.name)/'cli.lock'))
         args=['pd','--output',str(path),'--vbat','11.28','--student-present']
         confirmation = {'kp': kp}
+        if candidate == 'ground-pd':
+            confirmation['ground_pd'] = True
         if previous_path is None:
             args.append('--cold-boot-connected')
         else:
@@ -401,6 +404,50 @@ class PDScoutTests(unittest.TestCase):
         run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         return path
+
+    def test_ground_pd_cli_uses_low_gain_and_records_restraint_confirmation(self):
+        path = self.check_cli_candidate('ground-pd', .015, .058)
+        record = json.loads(Path(str(path)+'.json').read_text())
+        self.assertEqual(record['mode'], scout.GROUND_MODE)
+        self.assertEqual(record['start_authorization_kind'], scout.GROUND_AUTHORIZATION)
+        self.assertEqual(record['power_sequence'], 'cold_boot_connected')
+        self.assertIs(record['driver_end']['zero_command_confirmed'], True)
+        self.assertLessEqual(check_capture(path)['command_span_bound_s'], .3)
+        with path.open() as stream:
+            rows = list(csv.DictReader(stream))
+        with self.assertRaisesRegex(ValueError,'ground PD requires a new cold-boot observation'):
+            validate_rows(rows,dict(record,power_sequence='same_boot_continuation'))
+
+    def test_ground_pd_rejects_previous_wheels_clear_setup_before_devices(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground.json')
+        driver = Mock()
+        with self.assertRaisesRegex(ValueError,'ground PD requires a new cold-boot observation'):
+            scout.run_trial(Mock(),io.StringIO(),bias=self.bias,body=self.body,wiring=self.wiring,
+                config=config,vbat=11.28,driver_factory=driver,pd_confirmed=True,
+                previous_run='pd-r06.csv',same_boot_stopped_reported=True)
+        driver.assert_not_called()
+        for answer, accepted in [('START_PD_ONCE',False),('START_TETHERED_GROUND_PD_ONCE',True)]:
+            self.assertIs(scout.confirm_pd(lambda _: answer,lambda _: None,ground_pd=True),accepted)
+
+    def test_ground_pd_backward_response_and_first_fault(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground.json')
+        record,rows,pi,_,_,_,text=self.acquire(config=config,angle=-2)
+        active = [row for row in rows if row['phase']=='drive']
+        self.assertEqual(len(active),6)
+        for row, wave in zip(active,pi.sent):
+            left,right=float(row['u_l']),float(row['u_r'])
+            self.assertTrue(-.1 <= left < 0)
+            self.assertEqual(left,right)
+            audit_wave(wave,left,right)
+        self.assertEqual(check_capture(self.store(record,text))['nonzero_commands'],6)
+        for failure in ('tilt','stale'):
+            with self.subTest(failure=failure):
+                record,_,pi,_,reads,_,_=self.acquire(config=config,fault=failure,at=34)
+                self.assertEqual(record['status'],'void')
+                self.assertEqual(len(reads),35)
+                self.assertEqual(len(pi.sent),3)
+                self.assertTrue(record['driver_end']['zero_command_confirmed'])
+                self.assertFalse(any(pi.state.values()))
 
     def test_fixed_forward_cli_uses_exact_duty_after_a_normal_pd_run(self):
         previous = self.check_cli_candidate('kp015', .015, .058)

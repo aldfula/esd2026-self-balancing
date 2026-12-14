@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Student-operated, one-run M1-positive scout. Import/help never touch devices.
 
-Requires wheels clear, fixed support, fuse, battery protection, reachable power
+Requires wheels clear, fixed support, battery protection, reachable power
 cutoff and exclusive local pigpio use. Software acknowledgements are not wheel
 motion or physical stop measurements. No direction/duty/duration override exists.
 """
@@ -242,7 +242,8 @@ def run_trial(sensor, stream, *, bias, body, config, vbat, driver_factory,
 def confirm_single_start(input_fn=input, print_fn=print):
     """One explicit authorization before preparation; never an inferred input."""
     print_fn("All wiring must have been completed with ALL power off. Wheels clear, "
-             "body fixed, fuse/battery protection and reachable power cutoff required. "
+             "body fixed, battery protection and reachable power cutoff required. "
+             "External fuse absent; battery overcurrent cutoff rating unverified. "
              "If either motor moved during boot, cut power and stop; do not continue.")
     print_fn("Keep wiring unchanged while powered. Report boot-to-now stationary observation; "
              "this program cannot guarantee or measure GPIO before it starts.")

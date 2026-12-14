@@ -260,7 +260,8 @@ def run_sequence(sensor, stream, *, bias, body, config, vbat, driver_factory,
 
 def confirm_sequence(input_fn=input, print_fn=print):
     print_fn('All wiring completed with ALL power off; no motion from boot until this program. '
-             'Wheels clear, body fixed, fuse/battery protection and reachable power cutoff required. '
+             'Wheels clear, body fixed, battery protection and reachable power cutoff required. '
+             'External fuse absent; battery overcurrent cutoff rating unverified. '
              'Require exclusive daemon use and no other motor program. Cut power on unexpected motion.')
     print_fn('Authorize this fixed sequence: M1- then M2+ then M2-, each 10% and <=0.3s. '
              'Initial preparation 10s, stopped gaps 10s, no further typing. '

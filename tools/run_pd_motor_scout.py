@@ -310,7 +310,8 @@ def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],
         print_fn(f'Previous PD log checked: {previous_run!r}. Confirm the same boot and power, '
                  'unchanged wiring and support, both wheels stopped now, and no intervening motor run.')
         token = 'CONTINUE_PD_ONCE'
-    print_fn('Fuse/battery protection and reachable cutoff required. '
+    print_fn('External fuse absent under the student-approved project conditions. '
+             'Battery overcurrent cutoff rating unverified; reachable power cutoff required. '
              'Exclusive daemon use; no other motor program. Keep powered wiring unchanged.')
     if ground_pd:
         token = 'START_TETHERED_GROUND_PD_ONCE'

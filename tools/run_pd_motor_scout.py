@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 
+from hw.limits import MOTOR_GROUND_RELEASE_TILT_DEG, MOTOR_GROUND_RELEASE_WAIT_S
 from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
 from src.control.pd_motor_scout import (
     BASELINE_SCHEMA, GROUND_SCHEMA, KP015_SCHEMA, KP_BY_SCHEMA, PDScout, load_config, validate_config,
@@ -31,6 +32,7 @@ FIELDS = SCOUT_FIELDS+PD_FIELDS
 PD_MODE = 'supervised_pd_response_scout'
 FIXED_FORWARD_MODE = 'supervised_fixed_forward_response_scout'
 GROUND_MODE = 'supervised_tethered_ground_pd_response_scout'
+GROUND_RELEASE_SCHEMA = 'pd-motor-scout-ground-release-v2'
 PD_AUTHORIZATION = 'student_pd_confirmation_before_preparation'
 FIXED_FORWARD_AUTHORIZATION = 'student_fixed_forward_confirmation_before_preparation'
 GROUND_AUTHORIZATION = 'student_tethered_ground_confirmation_before_preparation'
@@ -84,21 +86,26 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
         mode, authorization = FIXED_FORWARD_MODE, FIXED_FORWARD_AUTHORIZATION
     elif ground_pd:
         mode, authorization = GROUND_MODE, GROUND_AUTHORIZATION
-    record.update(schema='pd-motor-scout-v1',mode=mode,
+    release_deadline = 1. + MOTOR_GROUND_RELEASE_WAIT_S
+    seconds = 2. + caps['MOTOR_TEST_MAX_SECONDS'] + (MOTOR_GROUND_RELEASE_WAIT_S if ground_pd else 0.)
+    record.update(schema=GROUND_RELEASE_SCHEMA if ground_pd else 'pd-motor-scout-v1',mode=mode,
         status='running',reason='',pd_confirmed=True,control_ready=False,balance_validated=False,
         power_sequence='cold_boot_connected',cold_boot_no_motion_reported=True,
         boot_observation_source='student_report',boot_observation_scope='before_program_only',
         boot_gpio_waveform_measured=False,pre_program_output_limit_verified=False,
         prepared_under_isolation=False,start_authorization_kind=authorization,
         preparation_seconds=PREPARATION_SECONDS,preparation_completed=False,preparation_elapsed_s=None,
-        rate_hz=SAMPLE_RATE_HZ,sensor_rate_hz=100.,seconds=2.+caps['MOTOR_TEST_MAX_SECONDS'],
-        target_samples=round((2.+caps['MOTOR_TEST_MAX_SECONDS'])*SAMPLE_RATE_HZ),samples=0,
+        rate_hz=SAMPLE_RATE_HZ,sensor_rate_hz=100.,seconds=seconds,
+        target_samples=round(seconds*SAMPLE_RATE_HZ),samples=0,
         baseline_s=1.,post_s=1.,control_ticks=0,pd_ticks=0,drive_updates=0,nonzero_commands=0,
         applied_command_changes=0,i2c_err=0,limits=caps,controller_config=deepcopy(config),
         gyro_bias=deepcopy(bias),body_pitch=deepcopy(body),wiring=deepcopy(wiring),
         vbat=vbat,vbat_source='manual_pre_run',motor_interface='pigpio_one_shot_wave',
         command_kind='daemon_ack_not_physical_measurement',wave_window_s=command_deadline_s(),
         physical_verdict='pending_student_observation',stop_errors=[])
+    if ground_pd:
+        record.update(release_threshold_deg=MOTOR_GROUND_RELEASE_TILT_DEG,
+            release_wait_s=MOTOR_GROUND_RELEASE_WAIT_S,release_ready_t=None,release_trigger_t=None)
     if previous_run is not None:
         record.update(power_sequence='same_boot_continuation',
             cold_boot_no_motion_reported=False,
@@ -159,9 +166,25 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
                 row.update(runtime.step(sample,t,row['read_s']))
                 if previous is not None and not 0<acquired-previous<command_deadline_s():
                     raise ValueError('sensor/host timing violation')
+                if ground_pd and record['release_trigger_t'] is None:
+                    runtime.require_start(row)
+                    if t >= release_deadline:
+                        raise ValueError('ground release timed out')
+                    if record['release_ready_t'] is not None and abs(row['theta_deg']) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                        record['release_trigger_t'] = t
+                        end = acquired + caps['MOTOR_TEST_MAX_SECONDS']
+                        last_sample = end - 2 * command_deadline_s()
+                    else:
+                        if max(abs(row['theta_deg']),abs(row['theta_filtered_deg'])) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                            raise ValueError('hold the body within the upright release threshold until the ready signal')
+                        if t >= 1. and record['release_ready_t'] is None:
+                            record['release_ready_t'] = t
+                            notify('GROUND_RELEASE_READY: release the support from clear of the wheels')
                 if t<1.:
                     row['phase']='baseline'
                     runtime.require_start(row)
+                elif ground_pd and record['release_trigger_t'] is None:
+                    row['phase']='await_release'
                 elif not finished_drive and acquired<last_sample:
                     row['phase']='drive'
                     if not driver.armed:
@@ -259,7 +282,8 @@ def confirm_pd(input_fn=input,print_fn=print,*,kp=KP_BY_SCHEMA[BASELINE_SCHEMA],
     if ground_pd:
         token = 'START_TETHERED_GROUND_PD_ONCE'
         print_fn('Both wheels on the floor, with a secured fall restraint. Keep hands clear of the wheels. '
-                 'Confirm the body is near the provisional upright reference and has room for limited motion. '
+                 'Hold the body near the provisional upright reference until GROUND_RELEASE_READY, '
+                 'then release the support from clear of the wheels. '
                  'Authorize ONE tethered PD response window, <=10% each, <=0.3s budget. '
                  f'Kp={kp:g} Kd=.002 target=0deg tau=.1s.')
     else:

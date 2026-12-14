@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 
+from hw.limits import MOTOR_GROUND_RELEASE_TILT_DEG, MOTOR_GROUND_RELEASE_WAIT_S
 from src.control.pd import pd_terms
 from src.control.pd_motor_scout import BASELINE_SCHEMA, GROUND_SCHEMA
 from src.sensing.complementary import ComplementaryPitch, finite_number
@@ -23,16 +24,16 @@ from tools.run_motor_scout import ROOT
 from tools.run_motor_sequence import require_stop
 from tools.run_pd_motor_scout import (
     FIELDS, FIXED_FORWARD_AUTHORIZATION, FIXED_FORWARD_MODE, GROUND_AUTHORIZATION, GROUND_MODE,
-    PD_AUTHORIZATION, PD_MODE,
+    GROUND_RELEASE_SCHEMA, PD_AUTHORIZATION, PD_MODE,
     validate_pd_setup, validate_previous_run_name,
 )
 
 
 def validate_rows(rows,record):
-    expected=dict(schema='pd-motor-scout-v1',status='complete',reason='',
+    expected=dict(status='complete',reason='',
         boot_observation_source='student_report',preparation_seconds=10,
         rate_hz=30.,sensor_rate_hz=100.,
-        seconds=2.3,baseline_s=1.,post_s=1.,vbat_source='manual_pre_run',i2c_err=0,stop_errors=[],
+        baseline_s=1.,post_s=1.,vbat_source='manual_pre_run',i2c_err=0,stop_errors=[],
         motor_interface='pigpio_one_shot_wave',command_kind='daemon_ack_not_physical_measurement',
         wave_window_s=.05,physical_verdict='pending_student_observation')
     if not isinstance(record,dict) or any(record.get(k)!=v for k,v in expected.items()):
@@ -44,6 +45,27 @@ def validate_rows(rows,record):
         raise ValueError('unknown scout command mode')
     fixed_forward = mode == FIXED_FORWARD_MODE
     ground_pd = mode == GROUND_MODE
+    schema = record.get('schema')
+    release_start = ground_pd and schema == GROUND_RELEASE_SCHEMA
+    if schema != 'pd-motor-scout-v1' and not release_start:
+        raise ValueError('unknown scout schema for command mode')
+    release_fields = {'release_threshold_deg','release_wait_s','release_ready_t','release_trigger_t'}
+    duration, drive_start, drive_end, wave_end = 2.3, 1., 1.2, 1.3
+    if release_start:
+        if (record.get('release_threshold_deg') != MOTOR_GROUND_RELEASE_TILT_DEG or
+                record.get('release_wait_s') != MOTOR_GROUND_RELEASE_WAIT_S):
+            raise ValueError('ground release settings mismatch')
+        ready = finite_number(record['release_ready_t'],'ground ready time')
+        drive_start = finite_number(record['release_trigger_t'],'ground trigger time')
+        if not 1. <= ready < drive_start < 1. + MOTOR_GROUND_RELEASE_WAIT_S:
+            raise ValueError('ground ready/trigger timing mismatch')
+        duration += MOTOR_GROUND_RELEASE_WAIT_S
+        wave_end = drive_start + .3
+        drive_end = wave_end - .1
+    elif release_fields.intersection(record):
+        raise ValueError('release fields require the ground release schema')
+    if record.get('seconds') != duration:
+        raise ValueError('scout duration mismatch')
     if record.get('start_authorization_kind') != authorizations[mode]:
         raise ValueError('scout command mode authorization mismatch')
     sequence = record.get('power_sequence')
@@ -68,7 +90,8 @@ def validate_rows(rows,record):
         if record.get(key) is not value:raise ValueError('PD scout flag mismatch: '+key)
     if finite_number(record['preparation_elapsed_s'],'preparation time')<10:
         raise ValueError('preparation interval incomplete')
-    if len(rows)!=69 or any(type(record.get(k)) is not int or record[k]!=69
+    samples = round(duration * 30.)
+    if len(rows)!=samples or any(type(record.get(k)) is not int or record[k]!=samples
                            for k in ('target_samples','samples','control_ticks','pd_ticks')):
         raise ValueError('full PD scout path/count mismatch')
     bias,body,caps,config=validate_pd_setup(record['gyro_bias'],record['body_pitch'],
@@ -121,7 +144,7 @@ def validate_rows(rows,record):
     previous=None
     previous_command=(0.,0.)
     changes=updates=nonzero=0
-    seen_drive=seen_post=False
+    seen_ready=seen_drive=seen_post=False
     first_post=None
     gains=config['pd']
     for index,row in enumerate(rows):
@@ -130,8 +153,8 @@ def validate_rows(rows,record):
             raise ValueError('invalid row/tick/sensor state')
         sample=sample_check(row)
         t,read,compute=(finite_number(float(row[k]),k) for k in ('t','read_s','compute_s'))
-        if (not 0<=t<2.3 or not 0<=t-index/30<.05 or read<0 or compute<0 or
-                read+compute>=.05 or t+compute>=2.3 or
+        if (not 0<=t<duration or not 0<=t-index/30<.05 or read<0 or compute<0 or
+                read+compute>=.05 or t+compute>=duration or
                 (previous is not None and not 0<t-previous<.05)):
             raise ValueError('host timing violation')
         dt=None if previous is None else t-previous
@@ -152,8 +175,12 @@ def validate_rows(rows,record):
         if row['wheel_l']!='' or row['wheel_r']!='':raise ValueError('wheel speed was not measured')
         phase=row['phase']
         if phase=='drive':
-            if seen_post or not 1.<=t<1.2 or (not seen_drive and max(abs(filtered),abs(sample['theta_deg']))>5):
+            if seen_post or not drive_start<=t<drive_end or (not seen_drive and max(abs(filtered),abs(sample['theta_deg']))>5):
                 raise ValueError('drive window/starting angle violation')
+            if release_start and not seen_drive:
+                if not seen_ready or abs(sample['theta_deg']) < MOTOR_GROUND_RELEASE_TILT_DEG:
+                    raise ValueError('ground drive began without an upright ready row and release crossing')
+                equal(t,drive_start,'ground trigger time')
             seen_drive=True
             if fixed_forward:
                 quantized=caps['MOTOR_TEST_DUTY']
@@ -163,7 +190,7 @@ def validate_rows(rows,record):
             equal(row['u_l'],quantized,'quantized M1')
             equal(row['u_r'],quantized,'quantized M2')
             send,bound=(finite_number(float(row[k]),k) for k in ('command_t','wave_end_bound_s'))
-            if not t<=send<t+.05 or bound>1.3:raise ValueError('waveform duration violation')
+            if not t<=send<t+.05 or bound>wave_end:raise ValueError('waveform duration violation')
             equal(bound,send+.05,'finite wave bound')
             updates+=1
             if quantized:
@@ -174,8 +201,17 @@ def validate_rows(rows,record):
             if phase=='baseline':
                 if seen_drive or seen_post or not t<1. or max(abs(filtered),abs(sample['theta_deg']))>5:
                     raise ValueError('baseline gate violation')
+                if release_start and max(abs(filtered),abs(sample['theta_deg'])) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                    raise ValueError('body left upright before ground release ready')
+            elif phase=='await_release':
+                if (not release_start or seen_drive or seen_post or not 1.<=t<drive_start or
+                        max(abs(filtered),abs(sample['theta_deg'])) >= MOTOR_GROUND_RELEASE_TILT_DEG):
+                    raise ValueError('invalid ground release wait row')
+                if not seen_ready:
+                    equal(t,ready,'ground ready time')
+                    seen_ready=True
             elif phase=='post':
-                if not seen_drive or t<1.2:raise ValueError('premature post phase')
+                if not seen_drive or t<drive_end:raise ValueError('premature post phase')
                 seen_post=True
                 if first_post is None:first_post=row
             else:raise ValueError('unknown phase')

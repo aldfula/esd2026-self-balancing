@@ -361,7 +361,9 @@ class PDScoutTests(unittest.TestCase):
                 self.check_cli_candidate(candidate, kp, duty)
 
     def check_cli_candidate(self, candidate, kp, duty, *, previous_path=None, fixed_forward=False):
-        clock,pi,_,sensor,_=self.devices(angle=3.89)
+        ground_pd = candidate == 'ground-pd'
+        profile = (lambda index: (0 if index < 36 else 3.89, 0)) if ground_pd else None
+        clock,pi,_,sensor,_=self.devices(angle=3.89,profile=profile)
         manager=MagicMock();original=scout.run_trial
         label = 'fixed-forward' if fixed_forward else candidate
         path=Path(self.directory.name)/f'cli-{label}.csv'
@@ -373,7 +375,7 @@ class PDScoutTests(unittest.TestCase):
                                           lock_path=str(Path(self.directory.name)/'cli.lock'))
         args=['pd','--output',str(path),'--vbat','11.28','--student-present']
         confirmation = {'kp': kp}
-        if candidate == 'ground-pd':
+        if ground_pd:
             confirmation['ground_pd'] = True
         if previous_path is None:
             args.append('--cold-boot-connected')
@@ -392,22 +394,28 @@ class PDScoutTests(unittest.TestCase):
             self.assertEqual(scout.main(),0,output.getvalue())
         gate.assert_called_once_with(**confirmation)
         result=check_capture(path)
-        self.assertEqual(result['samples'],69)
-        self.assertEqual(result['nonzero_commands'],6)
+        self.assertEqual(result['samples'],129 if ground_pd else 69)
         with path.open() as stream:
             commands = [(float(row['u_l']), float(row['u_r']))
                         for row in csv.DictReader(stream) if row['phase'] == 'drive']
-        self.assertEqual(commands, [(duty, duty)] * 6)
-        self.assertEqual(len(pi.sent), 6)
-        for wave in pi.sent:
-            audit_wave(wave, duty, duty)
+        if ground_pd:
+            self.assertTrue(all(0 < left == right <= .1 for left,right in commands))
+            self.assertEqual(output.getvalue().count('GROUND_RELEASE_READY'),1)
+        else:
+            self.assertEqual(commands, [(duty, duty)] * 6)
+        self.assertEqual(len(pi.sent),result['nonzero_commands'])
+        self.assertEqual(len(pi.sent),len(commands))
+        self.assertGreater(len(pi.sent),0)
+        for wave, (left,right) in zip(pi.sent,commands):
+            audit_wave(wave,left,right)
         run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         return path
 
     def test_ground_pd_cli_uses_low_gain_and_records_restraint_confirmation(self):
-        path = self.check_cli_candidate('ground-pd', .015, .058)
+        path = self.check_cli_candidate('ground-pd', .015, None)
         record = json.loads(Path(str(path)+'.json').read_text())
+        self.assertEqual(record['schema'],scout.GROUND_RELEASE_SCHEMA)
         self.assertEqual(record['mode'], scout.GROUND_MODE)
         self.assertEqual(record['start_authorization_kind'], scout.GROUND_AUTHORIZATION)
         self.assertEqual(record['power_sequence'], 'cold_boot_connected')
@@ -415,6 +423,11 @@ class PDScoutTests(unittest.TestCase):
         self.assertLessEqual(check_capture(path)['command_span_bound_s'], .3)
         with path.open() as stream:
             rows = list(csv.DictReader(stream))
+        self.assertTrue(all(float(row['u_l'])==float(row['u_r'])==0
+                            for row in rows if row['phase'] in ('baseline','await_release')))
+        self.assertEqual(next(int(row['tick']) for row in rows if row['phase']=='drive'),35)
+        with self.assertRaisesRegex(ValueError,'ground trigger time'):
+            validate_rows(rows,dict(record,release_trigger_t=record['release_trigger_t']-.001))
         with self.assertRaisesRegex(ValueError,'ground PD requires a new cold-boot observation'):
             validate_rows(rows,dict(record,power_sequence='same_boot_continuation'))
 
@@ -431,23 +444,49 @@ class PDScoutTests(unittest.TestCase):
 
     def test_ground_pd_backward_response_and_first_fault(self):
         config = load_config(ROOT/'config/pd_motor_scout_ground.json')
-        record,rows,pi,_,_,_,text=self.acquire(config=config,angle=-2)
+        def release(index):
+            return (0 if index<36 else -3.89,0)
+        record,rows,pi,_,_,_,text=self.acquire(config=config,profile=release)
         active = [row for row in rows if row['phase']=='drive']
-        self.assertEqual(len(active),6)
+        self.assertEqual(len(pi.sent),len(active))
+        self.assertGreater(len(active),0)
         for row, wave in zip(active,pi.sent):
             left,right=float(row['u_l']),float(row['u_r'])
             self.assertTrue(-.1 <= left < 0)
             self.assertEqual(left,right)
             audit_wave(wave,left,right)
-        self.assertEqual(check_capture(self.store(record,text))['nonzero_commands'],6)
+        self.assertEqual(check_capture(self.store(record,text))['nonzero_commands'],len(active))
         for failure in ('tilt','stale'):
             with self.subTest(failure=failure):
-                record,_,pi,_,reads,_,_=self.acquire(config=config,fault=failure,at=34)
+                record,_,pi,_,reads,_,_=self.acquire(config=config,profile=release,fault=failure,at=39)
                 self.assertEqual(record['status'],'void')
-                self.assertEqual(len(reads),35)
+                self.assertEqual(len(reads),40)
                 self.assertEqual(len(pi.sent),3)
                 self.assertTrue(record['driver_end']['zero_command_confirmed'])
                 self.assertFalse(any(pi.state.values()))
+
+    def test_ground_pd_wait_timeout_early_release_and_excess_tilt_never_arm(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground.json')
+        for release_at, angle, error in ((200,3.,'timed out'),(9,3.,'upright release threshold'),
+                                         (36,6.,'starting angle outside limit')):
+            with self.subTest(release_at=release_at,angle=angle):
+                def profile(index):
+                    return (0 if index<release_at else angle,0)
+                record,_,pi,_,_,_,_=self.acquire(config=config,profile=profile)
+                self.assertEqual(record['status'],'void')
+                self.assertIn(error,record['reason'])
+                self.assertEqual(record['drive_updates'],0)
+                self.assertIsNone(record['release_trigger_t'])
+                self.assertEqual(pi.sent,[])
+                self.assertTrue(record['driver_end']['zero_command_confirmed'])
+
+    def test_checker_retains_original_ground_scout_format(self):
+        lifted = load_config(ROOT/'config/pd_motor_scout_kp015.json')
+        ground = load_config(ROOT/'config/pd_motor_scout_ground.json')
+        record,_,_,_,_,_,text=self.acquire(config=lifted)
+        record.update(mode=scout.GROUND_MODE,start_authorization_kind=scout.GROUND_AUTHORIZATION,
+                      controller_config=ground)
+        self.assertEqual(check_capture(self.store(record,text))['samples'],69)
 
     def test_fixed_forward_cli_uses_exact_duty_after_a_normal_pd_run(self):
         previous = self.check_cli_candidate('kp015', .015, .058)

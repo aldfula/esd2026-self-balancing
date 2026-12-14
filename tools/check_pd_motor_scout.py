@@ -12,9 +12,11 @@ import struct
 import subprocess
 import sys
 
-from hw.limits import MOTOR_GROUND_RELEASE_TILT_DEG, MOTOR_GROUND_RELEASE_WAIT_S
+from hw.limits import (MOTOR_GROUND_BALANCE_MAX_SECONDS, MOTOR_GROUND_RELEASE_TILT_DEG,
+    MOTOR_GROUND_RELEASE_WAIT_S)
 from src.control.pd import pd_terms
-from src.control.pd_motor_scout import BASELINE_SCHEMA, GROUND_OFFSET_SCHEMA, GROUND_SCHEMAS
+from src.control.pd_motor_scout import (BASELINE_SCHEMA, GROUND_BALANCE_SCHEMA, GROUND_OFFSET_SCHEMA,
+    GROUND_SCHEMAS, GroundBalanceWindow)
 from src.sensing.complementary import ComplementaryPitch, finite_number
 from src.sensing.imu_calib import (RAW_FIELDS,UNIT_FIELDS,CORRECTED_FIELDS,
     convert_sample,apply_gyro_bias,apply_body_pitch)
@@ -24,6 +26,7 @@ from tools.run_motor_scout import ROOT
 from tools.run_motor_sequence import require_stop
 from tools.run_pd_motor_scout import (
     FIELDS, FIXED_FORWARD_AUTHORIZATION, FIXED_FORWARD_MODE, GROUND_AUTHORIZATION, GROUND_MODE,
+    GROUND_BALANCE_AUTHORIZATION, GROUND_BALANCE_LOG_SCHEMA, GROUND_BALANCE_MODE,
     GROUND_RELEASE_SCHEMA, GROUND_RELEASE_V2_SCHEMA, PD_AUTHORIZATION, PD_MODE,
     validate_pd_setup, validate_previous_run_name,
 )
@@ -39,18 +42,26 @@ def validate_rows(rows,record):
     if not isinstance(record,dict) or any(record.get(k)!=v for k,v in expected.items()):
         raise ValueError('PD scout state/settings mismatch')
     authorizations = {PD_MODE: PD_AUTHORIZATION, FIXED_FORWARD_MODE: FIXED_FORWARD_AUTHORIZATION,
-                      GROUND_MODE: GROUND_AUTHORIZATION}
+                      GROUND_MODE: GROUND_AUTHORIZATION, GROUND_BALANCE_MODE: GROUND_BALANCE_AUTHORIZATION}
     mode = record.get('mode')
     if not isinstance(mode, str) or mode not in authorizations:
         raise ValueError('unknown scout command mode')
     fixed_forward = mode == FIXED_FORWARD_MODE
-    ground_pd = mode == GROUND_MODE
+    ground_balance = mode == GROUND_BALANCE_MODE
+    ground_pd = mode in (GROUND_MODE,GROUND_BALANCE_MODE)
     schema = record.get('schema')
-    release_start = ground_pd and schema in (GROUND_RELEASE_V2_SCHEMA,GROUND_RELEASE_SCHEMA)
+    if ground_balance != (schema == GROUND_BALANCE_LOG_SCHEMA):
+        raise ValueError('ground balance mode/log schema mismatch')
+    release_start = ground_pd and schema in (GROUND_RELEASE_V2_SCHEMA,GROUND_RELEASE_SCHEMA,GROUND_BALANCE_LOG_SCHEMA)
     if schema != 'pd-motor-scout-v1' and not release_start:
         raise ValueError('unknown scout schema for command mode')
     release_fields = {'release_threshold_deg','release_wait_s','release_ready_t','release_trigger_t'}
-    duration, drive_start, drive_end, wave_end = 2.3, 1., 1.2, 1.3
+    balance_fields = {'initial_recovery_t','disturbance_ready_t'}
+    if (ground_balance and not balance_fields.issubset(record) or
+            not ground_balance and balance_fields.intersection(record)):
+        raise ValueError('ground balance timing fields mismatch')
+    drive_budget = MOTOR_GROUND_BALANCE_MAX_SECONDS if ground_balance else .3
+    duration, drive_start, drive_end, wave_end = 2.+drive_budget, 1., 1.2, 1.3
     if release_start:
         if (record.get('release_threshold_deg') != MOTOR_GROUND_RELEASE_TILT_DEG or
                 record.get('release_wait_s') != MOTOR_GROUND_RELEASE_WAIT_S):
@@ -60,7 +71,7 @@ def validate_rows(rows,record):
         if not 1. <= ready < drive_start < 1. + MOTOR_GROUND_RELEASE_WAIT_S:
             raise ValueError('ground ready/trigger timing mismatch')
         duration += MOTOR_GROUND_RELEASE_WAIT_S
-        wave_end = drive_start + .3
+        wave_end = drive_start + drive_budget
         drive_end = wave_end - .1
     elif release_fields.intersection(record):
         raise ValueError('release fields require the ground release schema')
@@ -100,6 +111,8 @@ def validate_rows(rows,record):
         raise ValueError('invalid fixed forward reference configuration')
     if ground_pd != (config['schema'] in GROUND_SCHEMAS):
         raise ValueError('ground PD command mode/configuration mismatch')
+    if ground_balance != (config['schema'] == GROUND_BALANCE_SCHEMA):
+        raise ValueError('ground balance command mode/configuration mismatch')
     if config['schema'] == GROUND_OFFSET_SCHEMA and not release_start:
         raise ValueError('ground offset requires the release log schema')
     gains=config['pd']
@@ -116,6 +129,9 @@ def validate_rows(rows,record):
                 state.get('wave_window_us')!=50000 or state.get('robot_forward_verified') is not False or
                 state.get('control_ready') is not False):
             raise ValueError('driver scope/config mismatch')
+        expected_cap = caps['MOTOR_MAX_DUTY'] if ground_balance else None
+        if state.get('ground_balance_duty_cap') != expected_cap:
+            raise ValueError('driver duty profile mismatch')
 
     stopped(record['driver_start'],False)
     stopped(record['driver_stop'],False)
@@ -150,6 +166,8 @@ def validate_rows(rows,record):
     changes=updates=nonzero=0
     seen_ready=seen_drive=seen_post=False
     first_post=None
+    balance_window=GroundBalanceWindow(drive_start) if ground_balance else None
+    duty_cap=caps['MOTOR_MAX_DUTY']
     for index,row in enumerate(rows):
         if (set(row)!=set(FIELDS) or row['tick']!=str(index) or row['valid']!='1' or
                 row['error']!='' or row['i2c_err']!='0'):
@@ -168,7 +186,7 @@ def validate_rows(rows,record):
             raise ValueError('raw/filtered tilt cutoff exceeded')
         terms=pd_terms(filtered,sample['gyro_dps'],kp=gains['kp_duty_per_deg'],
                        kd=gains['kd_duty_per_dps'],target_deg=target)
-        limited=max(-.1,min(.1,terms['u_request']))
+        limited=max(-duty_cap,min(duty_cap,terms['u_request']))
         for key,value in dict(theta_filtered_deg=filtered,dt_s=0. if dt is None else dt,
                 **terms,u_limited=limited).items():equal(row[key],value,key)
         if index==0:
@@ -186,6 +204,8 @@ def validate_rows(rows,record):
                 if not seen_ready or raw_tilt < MOTOR_GROUND_RELEASE_TILT_DEG:
                     raise ValueError('ground drive began without an upright ready row and release crossing')
                 equal(t,drive_start,'ground trigger time')
+            if balance_window is not None:
+                balance_window.observe(t,max_tilt)
             seen_drive=True
             if fixed_forward:
                 quantized=caps['MOTOR_TEST_DUTY']
@@ -209,7 +229,7 @@ def validate_rows(rows,record):
                 if release_start and max_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG:
                     raise ValueError('body left upright before ground release ready')
             elif phase=='await_release':
-                wait_tilt = raw_tilt if seen_ready and schema == GROUND_RELEASE_SCHEMA else max_tilt
+                wait_tilt = raw_tilt if seen_ready and schema != GROUND_RELEASE_V2_SCHEMA else max_tilt
                 if (not release_start or seen_drive or seen_post or not 1.<=t<drive_start or max_tilt>5 or
                         wait_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG):
                     raise ValueError('invalid ground release wait row')
@@ -226,6 +246,14 @@ def validate_rows(rows,record):
         previous_command=command
         previous=t;times.append(t)
     if not seen_post or not nonzero or not changes:raise ValueError('nonzero PD path did not execute')
+    if balance_window is not None:
+        equal(record['initial_recovery_t'],balance_window.recovery_t,'initial recovery time')
+        cue=balance_window.disturbance_ready_t
+        if cue is None:
+            if record['disturbance_ready_t'] is not None:
+                raise ValueError('unexpected disturbance cue')
+        else:
+            equal(record['disturbance_ready_t'],cue,'disturbance cue time')
     for key,value in dict(drive_updates=updates,nonzero_commands=nonzero,applied_command_changes=changes).items():
         if type(record.get(key)) is not int or record[key]!=value:raise ValueError('PD execution count mismatch')
     stop=finite_number(record['stop_t'],'stop time')
@@ -235,10 +263,14 @@ def validate_rows(rows,record):
     equal(record['mean_dt_s'],statistics.fmean(gaps),'mean dt')
     equal(record['max_dt_s'],max(gaps),'max dt')
     span=max(ends)-min(sends)
-    if span>.3:raise ValueError('total command span exceeds budget')
-    return dict(samples=len(rows),recomputed_fields=compared,nonzero_commands=nonzero,
+    if span>drive_budget:raise ValueError('total command span exceeds budget')
+    result = dict(samples=len(rows),recomputed_fields=compared,nonzero_commands=nonzero,
         applied_command_changes=changes,max_dt_s=max(gaps),command_span_bound_s=span,
         physical_verdict='pending_student_observation')
+    if balance_window is not None:
+        result.update(initial_recovery_t=balance_window.recovery_t,
+                      disturbance_ready_t=balance_window.disturbance_ready_t)
+    return result
 
 
 def check_capture(path, *, expected_setup=None):
@@ -270,6 +302,9 @@ def main():
     print(f"SOFTWARE_PASS: n={result['samples']} fields={result['recomputed_fields']} "
           f"commands={result['nonzero_commands']} changes={result['applied_command_changes']} "
           'PHYSICAL_RESPONSE_AND_STOP_PENDING_STUDENT')
+    if 'initial_recovery_t' in result:
+        print(f"INITIAL_RECOVERY_T: {result['initial_recovery_t']} "
+              f"DISTURBANCE_READY_T: {result['disturbance_ready_t']}")
     return 0
 
 

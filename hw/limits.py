@@ -19,6 +19,11 @@ MOTOR_TEST_START_TILT_DEG = 5.0
 MOTOR_TEST_MAX_TILT_DEG = 10.0
 MOTOR_GROUND_RELEASE_TILT_DEG = 2.0
 MOTOR_GROUND_RELEASE_WAIT_S = 2.0
+MOTOR_GROUND_BALANCE_MAX_DUTY = 0.60
+MOTOR_GROUND_BALANCE_MAX_SECONDS = 2.0
+MOTOR_GROUND_BALANCE_RECOVERY_S = 0.30
+MOTOR_GROUND_BALANCE_UPRIGHT_HOLD_S = 0.30
+MOTOR_GROUND_BALANCE_DISTURBANCE_MARGIN_S = 0.50
 
 
 def clamp(value, low, high, name="command"):
@@ -34,7 +39,7 @@ def clamp(value, low, high, name="command"):
     return value, False
 
 
-def limit_motor_commands(left, right, theta_deg, *, sensor_ok, enabled=False):
+def limit_motor_commands(left, right, theta_deg, *, sensor_ok, enabled=False, ground_balance=False):
     """Return (left duty, right duty, stopped) without accessing hardware.
 
     theta_deg must be calibrated body tilt. sensor_ok must reflect a fresh,
@@ -43,19 +48,20 @@ def limit_motor_commands(left, right, theta_deg, *, sensor_ok, enabled=False):
     re-arm, handle driver faults/watchdogs and battery protection separately.
     A stopped result requests zero duty, not a hardware-specific brake mode.
     """
-    if enabled is not True or sensor_ok is not True:
+    if enabled is not True or sensor_ok is not True or type(ground_balance) is not bool:
         return 0.0, 0.0, True
+    cap = MOTOR_GROUND_BALANCE_MAX_DUTY if ground_balance else MOTOR_MAX_DUTY
     try:
         finite = all(math.isfinite(value) for value in
-                     (left, right, theta_deg, MOTOR_MAX_DUTY, MAX_TILT_DEG))
+                     (left, right, theta_deg, cap, MAX_TILT_DEG))
     except (TypeError, ValueError, OverflowError):
         return 0.0, 0.0, True
     if not finite:
         return 0.0, 0.0, True
-    if not 0.0 < MOTOR_MAX_DUTY <= 1.0 or MAX_TILT_DEG <= 0.0:
+    if not 0.0 < cap <= 1.0 or MAX_TILT_DEG <= 0.0:
         return 0.0, 0.0, True
     if abs(theta_deg) > MAX_TILT_DEG:
         return 0.0, 0.0, True
-    left, _ = clamp(left, -MOTOR_MAX_DUTY, MOTOR_MAX_DUTY, "left duty")
-    right, _ = clamp(right, -MOTOR_MAX_DUTY, MOTOR_MAX_DUTY, "right duty")
+    left, _ = clamp(left, -cap, cap, "left duty")
+    right, _ = clamp(right, -cap, cap, "right duty")
     return left, right, False

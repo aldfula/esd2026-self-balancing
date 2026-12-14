@@ -184,9 +184,10 @@ class GPIOTests(unittest.TestCase):
             except OSError:pass
         self.directory.cleanup()
 
-    def driver(self,pi=None,clock=None):
+    def driver(self,pi=None,clock=None,*,ground_balance=False):
         clock=clock or Clock();pi=pi or FakePi(clock)
-        driver=MDD3AGPIO(self.config,student_present=True,pi=pi,clock=clock,lock_path=self.lock)
+        driver=MDD3AGPIO(self.config,student_present=True,ground_balance=ground_balance,
+                         pi=pi,clock=clock,lock_path=self.lock)
         self.drivers.append(driver)
         return driver,pi,clock
 
@@ -259,6 +260,21 @@ class GPIOTests(unittest.TestCase):
         self.assertEqual(len(pi.sent),1)
         audit_wave(pi.sent[-1],0.2,-0.1)
         self.assertFalse(state['zero_command_confirmed'])
+
+    def test_ground_balance_has_its_own_bidirectional_cap(self):
+        driver,pi,clock=self.driver(ground_balance=True)
+        self.assertEqual(driver.snapshot()['ground_balance_duty_cap'],.60)
+        driver.arm(student_present=True)
+        state=driver.update(.9,-.9,0,sample_time_s=clock(),sensor_ok=True)
+        self.assertEqual(state['last_quantized'],(.60,-.60))
+        audit_wave(pi.sent[-1],.60,-.60)
+        self.assertTrue(driver.close()['zero_command_confirmed'])
+
+        default,pi,clock=self.driver()
+        default.arm(student_present=True)
+        state=default.update(.9,-.9,0,sample_time_s=clock(),sensor_ok=True)
+        self.assertEqual(state['last_quantized'],(.10,-.10))
+        audit_wave(pi.sent[-1],.10,-.10)
 
     @patch.object(limits,'MOTOR_MAX_DUTY',1.0)
     def test_all_625_direction_transitions_clear_before_new_wave(self):

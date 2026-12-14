@@ -1,0 +1,24 @@
+{
+  "schema": "pd-motor-scout-ground-balance-config-v1",
+  "mode": "student_supervised_tethered_ground_only",
+  "rate_hz": 30.0,
+  "tau_s": 0.1,
+  "pd": {
+    "kp_duty_per_deg": 0.015,
+    "kd_duty_per_dps": 0.002,
+    "ki": 0.0,
+    "target_deg": 4.089
+  },
+  "body_reference_use": "provisional_relative_angle_for_tethered_ground_response_scout_only",
+  "forward_signs": {"m1": 1, "m2": 1},
+  "balance_validated": false,
+  "evidence": {
+    "gain_status": "Reuse the existing ground PD gains. The higher cap is a student-selected test candidate requiring separate physical approval.",
+    "body_reference": "config/imu_body_pitch_preview.json",
+    "direction_records": [
+      "logs/experiments/2026-12-13-m1-data-ready-start.md",
+      "logs/experiments/2026-12-13-motor-direction-sequence.md"
+    ],
+    "scope": "One tethered ground balance window around the student-held upright reference. A single disturbance cue is allowed only after initial recovery and a continuous upright interval."
+  }
+}

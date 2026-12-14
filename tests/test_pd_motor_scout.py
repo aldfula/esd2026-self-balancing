@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import Mock, MagicMock, patch
 
 from hw.mdd3a_gpio import MDD3AGPIO,load_gpio_config
-from src.control.pd_motor_scout import GROUND_SCHEMA, PDScout,load_config,validate_config
+from src.control.pd_motor_scout import GROUND_BALANCE_SCHEMA, GROUND_SCHEMA, PDScout,load_config,validate_config
 from src.sensing.imu_calib import (load_body_pitch,load_gyro_bias,convert_sample)
 from src.sensing.mpu6050 import MPU6050
 from tools import run_pd_motor_scout as scout
@@ -80,11 +80,14 @@ class PDScoutTests(unittest.TestCase):
         return clock,pi,bus,sensor,reads
 
     def acquire(self,notify=None,failures=None,queue_fail=None,advance_preparation=True,
-                fixed_forward=False,config=None,**options):
+                fixed_forward=False,config=None,ground_driver=None,**options):
         clock,pi,bus,sensor,reads=self.devices(**options)
         stream=io.StringIO(newline='');drivers=[];messages=[]
+        config = self.config if config is None else config
+        if ground_driver is None:
+            ground_driver = config['schema'] == GROUND_BALANCE_SCHEMA
         def factory():
-            driver=MDD3AGPIO(self.wiring,student_present=True,pi=pi,clock=clock,
+            driver=MDD3AGPIO(self.wiring,student_present=True,ground_balance=ground_driver,pi=pi,clock=clock,
                 lock_path=str(Path(self.directory.name)/'fake.lock'))
             drivers.append(driver)
             if failures:pi.failures.update(failures(pi))
@@ -101,8 +104,7 @@ class PDScoutTests(unittest.TestCase):
             return original(writer,row)
         with patch.object(scout.CSVWriter,'put',put):
             record=scout.run_trial(sensor,stream,bias=self.bias,body=self.body,wiring=self.wiring,
-                config=self.config if config is None else config,
-                vbat=11.28,driver_factory=factory,pd_confirmed=True,
+                config=config,vbat=11.28,driver_factory=factory,pd_confirmed=True,
                 fixed_forward=fixed_forward,
                 cold_boot_no_motion_reported=True,clock=clock,sleep=sleep,notify=message)
         self.assertTrue(drivers[0].closed);self.assertFalse(drivers[0].armed)
@@ -361,8 +363,11 @@ class PDScoutTests(unittest.TestCase):
                 self.check_cli_candidate(candidate, kp, duty)
 
     def check_cli_candidate(self, candidate, kp, duty, *, previous_path=None, fixed_forward=False):
-        ground_pd = candidate == 'ground-pd'
-        profile = (lambda index: ((3.998,4.089,4.217)[index%3] if index<36 else 7.979,0)) if ground_pd else None
+        ground_balance = candidate == 'ground-balance'
+        ground_pd = candidate in ('ground-pd','ground-balance')
+        profile = self.ground_balance_profile if ground_balance else None
+        if candidate == 'ground-pd':
+            profile = lambda index: ((3.998,4.089,4.217)[index%3] if index<36 else 7.979,0)
         clock,pi,_,sensor,_=self.devices(angle=3.89,profile=profile)
         manager=MagicMock();original=scout.run_trial
         label = 'fixed-forward' if fixed_forward else candidate
@@ -371,13 +376,16 @@ class PDScoutTests(unittest.TestCase):
             def sleep(delay):pi.advance_us(round(delay*1_000_000));time.sleep(0)
             kwargs.update(clock=clock,sleep=sleep)
             return original(sensor_arg,stream,**kwargs)
-        def driver(*_,**__):return MDD3AGPIO(self.wiring,student_present=True,pi=pi,clock=clock,
+        def driver(*_,ground_balance=False,**__):return MDD3AGPIO(self.wiring,student_present=True,
+                                          ground_balance=ground_balance,pi=pi,clock=clock,
                                           lock_path=str(Path(self.directory.name)/'cli.lock'))
         args=['pd','--output',str(path),'--vbat','11.28','--student-present']
         confirmation = {'kp': kp}
         if ground_pd:
             confirmation['ground_pd'] = True
             confirmation['target_deg'] = 4.089
+        if ground_balance:
+            confirmation['ground_balance'] = True
         if previous_path is None:
             args.append('--cold-boot-connected')
         else:
@@ -395,24 +403,102 @@ class PDScoutTests(unittest.TestCase):
             self.assertEqual(scout.main(),0,output.getvalue())
         gate.assert_called_once_with(**confirmation)
         result=check_capture(path)
-        self.assertEqual(result['samples'],129 if ground_pd else 69)
+        self.assertEqual(result['samples'],180 if ground_balance else 129 if ground_pd else 69)
         with path.open() as stream:
             commands = [(float(row['u_l']), float(row['u_r']))
                         for row in csv.DictReader(stream) if row['phase'] == 'drive']
-        if ground_pd:
+        if ground_balance:
+            self.assertTrue(all(-.60 <= left == right <= .60 for left,right in commands))
+            self.assertEqual(output.getvalue().count('GROUND_DISTURBANCE_READY'),1)
+        elif ground_pd:
             self.assertTrue(all(0 < left == right <= .1 for left,right in commands))
             self.assertEqual(output.getvalue().count('GROUND_RELEASE_READY'),1)
             self.assertIn('GROUND_REFERENCE_DEG: +4.089',output.getvalue())
         else:
             self.assertEqual(commands, [(duty, duty)] * 6)
         self.assertEqual(len(pi.sent),result['nonzero_commands'])
-        self.assertEqual(len(pi.sent),len(commands))
         self.assertGreater(len(pi.sent),0)
-        for wave, (left,right) in zip(pi.sent,commands):
+        sent_commands = [pair for pair in commands if any(pair)]
+        self.assertEqual(len(pi.sent),len(sent_commands))
+        for wave, (left,right) in zip(pi.sent,sent_commands):
             audit_wave(wave,left,right)
         run=subprocess.run([sys.executable,'-B','-m','tools.check_pd_motor_scout',str(path)],cwd=ROOT,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         return path
+
+    @staticmethod
+    def ground_balance_profile(index):
+        if index == 36:
+            return 7.089,0
+        if 63 <= index < 66:
+            return 7.089,15
+        return 4.489 if index > 36 else 4.089,0
+
+    def test_ground_balance_cli_verifies_one_cue_and_final_stop(self):
+        path = self.check_cli_candidate('ground-balance',.015,None)
+        record = json.loads(Path(str(path)+'.json').read_text())
+        self.assertEqual(record['schema'],scout.GROUND_BALANCE_LOG_SCHEMA)
+        self.assertEqual(record['limits']['MOTOR_MAX_DUTY'],.60)
+        self.assertEqual(record['limits']['MOTOR_TEST_MAX_SECONDS'],2.)
+        self.assertLess(record['release_trigger_t'],record['initial_recovery_t'])
+        self.assertLess(record['initial_recovery_t'],record['disturbance_ready_t'])
+        self.assertIs(record['driver_end']['zero_command_confirmed'],True)
+        with path.open() as stream:
+            rows = list(csv.DictReader(stream))
+        with self.assertRaisesRegex(ValueError,'disturbance cue time'):
+            validate_rows(rows,dict(record,disturbance_ready_t=record['release_trigger_t']))
+        with self.assertRaisesRegex(ValueError,'driver duty profile'):
+            validate_rows(rows,dict(record,driver_start=dict(record['driver_start'],ground_balance_duty_cap=.1)))
+
+    def test_ground_balance_stops_without_initial_recovery_or_fresh_data(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground_balance.json')
+
+        def no_recovery(index):
+            return (4.089 if index<36 else 7.089,0)
+
+        for profile,options,error in ((no_recovery,{},'did not return'),
+                (self.ground_balance_profile,{'fault':'stale','at':40},'no fresh data_rdy')):
+            with self.subTest(error=error):
+                record,_,pi,_,_,messages,_=self.acquire(config=config,profile=profile,**options)
+                self.assertEqual(record['status'],'void')
+                self.assertIn(error,record['reason'].lower())
+                self.assertFalse(any('GROUND_DISTURBANCE_READY' in message for message in messages))
+                self.assertTrue(record['driver_end']['zero_command_confirmed'])
+                self.assertFalse(any(pi.state.values()))
+
+    def test_ground_balance_saturates_pd_at_exact_cap_before_stale_sensor_stop(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground_balance.json')
+        for direction in (-1,1):
+            with self.subTest(direction=direction):
+                def profile(index):
+                    if index < 36:
+                        return 4.089,0
+                    if index == 36:
+                        return 4.089+direction*3,direction*115
+                    return 4.089+direction*4.8,direction*248
+
+                record,rows,pi,_,reads,_,_=self.acquire(config=config,profile=profile,fault='stale',at=38)
+                active = [row for row in rows if row['phase']=='drive' and row['valid']=='1']
+                self.assertEqual(record['status'],'void')
+                self.assertIn('no fresh data_rdy',record['reason'].lower())
+                self.assertEqual(len(reads),39)
+                self.assertEqual(len(pi.sent),2)
+                self.assertEqual(active[-1]['saturated'],'1')
+                self.assertEqual((float(active[-1]['u_l']),float(active[-1]['u_r'])),(direction*.6,)*2)
+                audit_wave(pi.sent[-1],direction*.6,direction*.6)
+                self.assertTrue(record['driver_end']['zero_command_confirmed'])
+                self.assertFalse(any(pi.state.values()))
+
+    def test_ground_balance_rejects_default_driver_and_requires_its_own_confirmation(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground_balance.json')
+        record,_,pi,_,reads,_,_=self.acquire(config=config,ground_driver=False)
+        self.assertEqual(record['status'],'void')
+        self.assertIn('driver duty profile',record['reason'])
+        self.assertEqual((len(pi.sent),len(reads)),(0,0))
+        for token,accepted in (('START_TETHERED_GROUND_PD_ONCE',False),
+                               ('START_TETHERED_GROUND_BALANCE_ONCE',True)):
+            self.assertIs(scout.confirm_pd(lambda _: token,lambda _: None,ground_pd=True,
+                                           ground_balance=True,target_deg=4.089),accepted)
 
     def test_ground_pd_cli_uses_low_gain_and_records_restraint_confirmation(self):
         path = self.check_cli_candidate('ground-pd', .015, None)

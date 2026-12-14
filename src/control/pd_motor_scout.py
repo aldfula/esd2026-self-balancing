@@ -15,8 +15,10 @@ BASELINE_SCHEMA = 'pd-motor-scout-config-v1'
 KP015_SCHEMA = 'pd-motor-scout-kp015-config-v1'
 GROUND_SCHEMA = 'pd-motor-scout-ground-config-v1'
 GROUND_OFFSET_SCHEMA = 'pd-motor-scout-ground-config-v2'
-GROUND_SCHEMAS = (GROUND_SCHEMA, GROUND_OFFSET_SCHEMA)
-KP_BY_SCHEMA = {BASELINE_SCHEMA: .01, KP015_SCHEMA: .015, GROUND_SCHEMA: .015, GROUND_OFFSET_SCHEMA: .015}
+GROUND_BALANCE_SCHEMA = 'pd-motor-scout-ground-balance-config-v1'
+GROUND_SCHEMAS = (GROUND_SCHEMA, GROUND_OFFSET_SCHEMA, GROUND_BALANCE_SCHEMA)
+KP_BY_SCHEMA = {BASELINE_SCHEMA: .01, KP015_SCHEMA: .015, GROUND_SCHEMA: .015,
+                GROUND_OFFSET_SCHEMA: .015, GROUND_BALANCE_SCHEMA: .015}
 GROUND_CONFIG_MODE = 'student_supervised_tethered_ground_only'
 GROUND_REFERENCE = 'provisional_relative_angle_for_tethered_ground_response_scout_only'
 
@@ -38,7 +40,7 @@ def validate_config(config):
     if finite_number(config['rate_hz'],'rate') != 30 or finite_number(config['tau_s'],'tau') != .1:
         raise ValueError('unapproved PD rate or filter candidate')
     gains = config['pd']
-    target = 4.089 if schema == GROUND_OFFSET_SCHEMA else 0.
+    target = 4.089 if schema in (GROUND_OFFSET_SCHEMA, GROUND_BALANCE_SCHEMA) else 0.
     expected = dict(kp_duty_per_deg=KP_BY_SCHEMA[schema],kd_duty_per_dps=.002,ki=0.,target_deg=target)
     if not isinstance(gains,dict) or set(gains) != set(expected):
         raise ValueError('invalid PD gain fields')
@@ -66,6 +68,34 @@ def load_config(path):
         return result
     with open(path) as stream:
         return validate_config(json.load(stream,object_pairs_hook=unique))
+
+
+class GroundBalanceWindow:
+    """Require initial recovery and issue at most one disturbance cue."""
+
+    def __init__(self, start_t):
+        self.start_t = start_t
+        self.recovery_t = None
+        self.upright_since = None
+        self.disturbance_ready_t = None
+
+    def observe(self, t, max_tilt):
+        upright = max_tilt <= limits.MOTOR_GROUND_RELEASE_TILT_DEG
+        if upright and self.upright_since is None:
+            self.upright_since = t
+        elif not upright:
+            self.upright_since = None
+        elapsed = t - self.start_t
+        if self.recovery_t is None and elapsed >= limits.MOTOR_GROUND_BALANCE_RECOVERY_S:
+            if not upright:
+                raise ValueError('ground balance did not return to the upright band in the initial window')
+            self.recovery_t = t
+        if (self.recovery_t is not None and self.disturbance_ready_t is None and
+                self.upright_since is not None and t-self.upright_since >= limits.MOTOR_GROUND_BALANCE_UPRIGHT_HOLD_S and
+                elapsed <= limits.MOTOR_GROUND_BALANCE_MAX_SECONDS-limits.MOTOR_GROUND_BALANCE_DISTURBANCE_MARGIN_S):
+            self.disturbance_ready_t = t
+            return True
+        return False
 
 
 class PDScout:
@@ -116,7 +146,7 @@ class PDScout:
                 kd=gains['kd_duty_per_dps'],target_deg=self.target_deg)
             # This is pure candidate limiting, not a device write or an arm.
             left,right,stopped=limits.limit_motor_commands(terms['u_request'],terms['u_request'],
-                filtered,sensor_ok=True,enabled=True)
+                filtered,sensor_ok=True,enabled=True,ground_balance=self.config['schema']==GROUND_BALANCE_SCHEMA)
             if (stopped is not False or left != right or
                     abs(finite_number(left,'limited request')) > self.caps['MOTOR_MAX_DUTY']):
                 raise ValueError('PD output limit gate rejected request')

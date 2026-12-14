@@ -4,7 +4,7 @@ Import is inert. Construction with student_present=True touches GPIO unless a
 fake pi object is injected. The caller must provide exclusive daemon waveform
 use, battery protection and physical stop. Setup requires either motor power
 isolation or an explicit student-supervised cold-boot procedure: all wiring
-completed unpowered, wheels clear, no observed motion since power-on, and Low
+completed unpowered, the required restraint installed, no observed motion since power-on, and Low
 initialization before sensor setup. This module cannot verify pre-program boot
 signals; an observation is not a waveform measurement or a boot safety guarantee.
 No CLI, daemon startup or safety-limit override is provided here.
@@ -108,10 +108,13 @@ def _checked(value,operation):
 class MDD3AGPIO:
     """Explicitly connected, disarmed-by-default output; faults require recreation."""
 
-    def __init__(self,config,*,student_present=False,pi=None,clock=time.monotonic,
+    def __init__(self,config,*,student_present=False,ground_balance=False,pi=None,clock=time.monotonic,
                  lock_path="/tmp/esd2026-mdd3a-gpio.lock"):
         if student_present is not True:
             raise ValueError("student presence confirmation is required before GPIO setup")
+        if type(ground_balance) is not bool:
+            raise ValueError("invalid ground balance duty profile")
+        self._ground_balance=ground_balance
         self.config=validate_gpio_config(config)
         self.pins=_pins(self.config)
         self.clock=clock
@@ -196,19 +199,22 @@ class MDD3AGPIO:
         self._best_zero()
 
     def snapshot(self):
-        return dict(backend="pigpio_one_shot_wave",config=deepcopy(self.config),
+        snapshot = dict(backend="pigpio_one_shot_wave",config=deepcopy(self.config),
             daemon_version=self.daemon_version,armed=self.armed,fault_latched=self.faulted,
             closed=self.closed,zero_command_confirmed=self.zero_command_confirmed,
             last_limited=self.last_limited,last_quantized=self.last_quantized,
             wave_window_us=wave_window_us(),robot_forward_verified=False,
             control_ready=False,stop_confirmation_kind="daemon_command_ack_only",
             stop_errors=list(self.stop_errors))
+        if self._ground_balance:
+            snapshot["ground_balance_duty_cap"] = limits.MOTOR_GROUND_BALANCE_MAX_DUTY
+        return snapshot
 
     def arm(self,*,student_present=False):
         if self.closed or self.faulted:raise ValueError("driver is closed or fault latched")
         if self.armed:raise ValueError("already armed; disarm before another arm")
         if student_present is not True:raise ValueError("explicit student-operated arm required")
-        cap=_number(limits.MOTOR_MAX_DUTY)
+        cap=_number(limits.MOTOR_GROUND_BALANCE_MAX_DUTY if self._ground_balance else limits.MOTOR_MAX_DUTY)
         if not 0 < cap <= 1:raise ValueError("motor duty cap is not enabled")
         try:
             if not self.pi.connected:raise OSError("pigpio connection lost")
@@ -240,9 +246,10 @@ class MDD3AGPIO:
                     (self._last_sample is not None and sample <= self._last_sample) or
                     (self._last_update is not None and not 0 < now-self._last_update < command_deadline_s())):
                 raise ValueError("sensor state, sample freshness or command deadline violation")
-            a,b,stopped=limits.limit_motor_commands(first,second,theta,sensor_ok=True,enabled=True)
-            if (stopped is not False or abs(_number(a)) > limits.MOTOR_MAX_DUTY or
-                    abs(_number(b)) > limits.MOTOR_MAX_DUTY):
+            a,b,stopped=limits.limit_motor_commands(first,second,theta,sensor_ok=True,enabled=True,
+                                                    ground_balance=self._ground_balance)
+            cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY if self._ground_balance else limits.MOTOR_MAX_DUTY
+            if stopped is not False or max(abs(_number(a)),abs(_number(b))) > cap:
                 raise ValueError("motor limit gate rejected command")
             pulses,quantized=plan_wave(self.config,a,b)
             self._quiesce()  # Stop/delete the old wave before allocating another.

@@ -487,6 +487,49 @@ class PDScoutTests(unittest.TestCase):
                 self.assertEqual(pi.sent,[])
                 self.assertTrue(record['driver_end']['zero_command_confirmed'])
 
+    def test_ground_pd_waits_when_filtered_tilt_crosses_two_before_raw(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground.json')
+
+        def release(index):
+            if index < 36:
+                return 4.089,0
+            if index < 48:
+                return 5.116,18
+            return 6.589,0
+
+        record,rows,pi,_,_,_,text=self.acquire(config=config,profile=release)
+        self.assertEqual(record['status'],'complete',record)
+        wait_rows = [row for row in rows if row['phase']=='await_release']
+        self.assertTrue(any(2 < float(row['theta_filtered_deg'])-4.089 <=5 for row in wait_rows))
+        for row in wait_rows:
+            self.assertLess(abs(float(row['theta_deg'])-4.089),2)
+            self.assertEqual((float(row['u_l']),float(row['u_r'])),(0,0))
+        active = [row for row in rows if row['phase']=='drive']
+        self.assertEqual(int(active[0]['tick']),47)
+        self.assertEqual(float(active[0]['t']),record['release_trigger_t'])
+        self.assertEqual(len(pi.sent),len(active))
+        self.assertTrue(all(0 < float(row['u_l']) == float(row['u_r']) <= .1 for row in active))
+        self.assertTrue(record['driver_end']['zero_command_confirmed'])
+        self.assertEqual(check_capture(self.store(record,text))['samples'],129)
+        with self.assertRaisesRegex(ValueError,'invalid ground release wait row'):
+            validate_rows(rows,dict(record,schema=scout.GROUND_RELEASE_V2_SCHEMA))
+
+    def test_ground_pd_filtered_tilt_outside_start_limit_still_prevents_arming(self):
+        config = load_config(ROOT/'config/pd_motor_scout_ground.json')
+
+        def release(index):
+            return (4.089,0) if index<36 else (5.116,80)
+
+        record,rows,pi,_,_,_,_=self.acquire(config=config,profile=release)
+        self.assertEqual(record['status'],'void')
+        self.assertIn('starting angle outside limit',record['reason'])
+        self.assertIsNotNone(record['release_ready_t'])
+        self.assertIsNone(record['release_trigger_t'])
+        self.assertGreater(abs(float(rows[-1]['theta_filtered_deg'])-4.089),5)
+        self.assertLess(abs(float(rows[-1]['theta_deg'])-4.089),2)
+        self.assertEqual(pi.sent,[])
+        self.assertTrue(record['driver_end']['zero_command_confirmed'])
+
     def test_checker_retains_original_ground_scout_format(self):
         lifted = load_config(ROOT/'config/pd_motor_scout_kp015.json')
         ground = load_config(ROOT/'config/pd_motor_scout_ground.json')
@@ -499,6 +542,7 @@ class PDScoutTests(unittest.TestCase):
         def release(index):
             return (0 if index<36 else 3.89,0)
         record,_,_,_,_,_,text=self.acquire(config=ground,profile=release)
+        record['schema'] = scout.GROUND_RELEASE_V2_SCHEMA
         self.assertEqual(check_capture(self.store(record,text))['samples'],129)
 
     def test_ground_offset_rejects_an_unapproved_reference(self):

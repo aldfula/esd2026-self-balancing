@@ -33,7 +33,8 @@ FIELDS = SCOUT_FIELDS+PD_FIELDS
 PD_MODE = 'supervised_pd_response_scout'
 FIXED_FORWARD_MODE = 'supervised_fixed_forward_response_scout'
 GROUND_MODE = 'supervised_tethered_ground_pd_response_scout'
-GROUND_RELEASE_SCHEMA = 'pd-motor-scout-ground-release-v2'
+GROUND_RELEASE_V2_SCHEMA = 'pd-motor-scout-ground-release-v2'
+GROUND_RELEASE_SCHEMA = 'pd-motor-scout-ground-release-v3'
 PD_AUTHORIZATION = 'student_pd_confirmation_before_preparation'
 FIXED_FORWARD_AUTHORIZATION = 'student_fixed_forward_confirmation_before_preparation'
 GROUND_AUTHORIZATION = 'student_tethered_ground_confirmation_before_preparation'
@@ -169,20 +170,20 @@ def run_trial(sensor,stream,*,bias,body,wiring,config,vbat,driver_factory,
                     raise ValueError('sensor/host timing violation')
                 if ground_pd and record['release_trigger_t'] is None:
                     runtime.require_start(row)
-                    raw_tilt = abs(runtime.relative_tilt(row['theta_deg']))
-                    filtered_tilt = abs(runtime.relative_tilt(row['theta_filtered_deg']))
                     if t >= release_deadline:
                         raise ValueError('ground release timed out')
-                    if record['release_ready_t'] is not None and raw_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                    raw_tilt = abs(runtime.relative_tilt(row['theta_deg']))
+                    if record['release_ready_t'] is None:
+                        filtered_tilt = abs(runtime.relative_tilt(row['theta_filtered_deg']))
+                        if max(raw_tilt,filtered_tilt) >= MOTOR_GROUND_RELEASE_TILT_DEG:
+                            raise ValueError('hold the body within the upright release threshold until the ready signal')
+                        if t >= 1.:
+                            record['release_ready_t'] = t
+                            notify('GROUND_RELEASE_READY: release the support from clear of the wheels')
+                    elif raw_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG:
                         record['release_trigger_t'] = t
                         end = acquired + caps['MOTOR_TEST_MAX_SECONDS']
                         last_sample = end - 2 * command_deadline_s()
-                    else:
-                        if max(raw_tilt,filtered_tilt) >= MOTOR_GROUND_RELEASE_TILT_DEG:
-                            raise ValueError('hold the body within the upright release threshold until the ready signal')
-                        if t >= 1. and record['release_ready_t'] is None:
-                            record['release_ready_t'] = t
-                            notify('GROUND_RELEASE_READY: release the support from clear of the wheels')
                 if t<1.:
                     row['phase']='baseline'
                     runtime.require_start(row)

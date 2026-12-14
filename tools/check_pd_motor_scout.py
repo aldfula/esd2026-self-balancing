@@ -24,7 +24,7 @@ from tools.run_motor_scout import ROOT
 from tools.run_motor_sequence import require_stop
 from tools.run_pd_motor_scout import (
     FIELDS, FIXED_FORWARD_AUTHORIZATION, FIXED_FORWARD_MODE, GROUND_AUTHORIZATION, GROUND_MODE,
-    GROUND_RELEASE_SCHEMA, PD_AUTHORIZATION, PD_MODE,
+    GROUND_RELEASE_SCHEMA, GROUND_RELEASE_V2_SCHEMA, PD_AUTHORIZATION, PD_MODE,
     validate_pd_setup, validate_previous_run_name,
 )
 
@@ -46,7 +46,7 @@ def validate_rows(rows,record):
     fixed_forward = mode == FIXED_FORWARD_MODE
     ground_pd = mode == GROUND_MODE
     schema = record.get('schema')
-    release_start = ground_pd and schema == GROUND_RELEASE_SCHEMA
+    release_start = ground_pd and schema in (GROUND_RELEASE_V2_SCHEMA,GROUND_RELEASE_SCHEMA)
     if schema != 'pd-motor-scout-v1' and not release_start:
         raise ValueError('unknown scout schema for command mode')
     release_fields = {'release_threshold_deg','release_wait_s','release_ready_t','release_trigger_t'}
@@ -209,8 +209,9 @@ def validate_rows(rows,record):
                 if release_start and max_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG:
                     raise ValueError('body left upright before ground release ready')
             elif phase=='await_release':
-                if (not release_start or seen_drive or seen_post or not 1.<=t<drive_start or
-                        max_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG):
+                wait_tilt = raw_tilt if seen_ready and schema == GROUND_RELEASE_SCHEMA else max_tilt
+                if (not release_start or seen_drive or seen_post or not 1.<=t<drive_start or max_tilt>5 or
+                        wait_tilt >= MOTOR_GROUND_RELEASE_TILT_DEG):
                     raise ValueError('invalid ground release wait row')
                 if not seen_ready:
                     equal(t,ready,'ground ready time')

@@ -7,8 +7,19 @@ string. Per AGENTS.md section 3-1, the student runs the motor command by hand
 beside the device; this script does not execute it.
 """
 
+import argparse
 import subprocess
 import sys
+
+
+def run_tag(number):
+    try:
+        value = int(number)
+    except (TypeError, ValueError):
+        raise SystemExit(f"invalid run number {number!r}: enter a positive integer")
+    if value < 1:
+        raise SystemExit(f"run number must be >= 1, got {value}")
+    return f"r{value:02d}"
 
 
 def read_voltage(prompt_fn=input):
@@ -28,9 +39,14 @@ def timestamp():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", default=1,
+                        help="run number for the output filename (default: 1 -> r01)")
+    args = parser.parse_args()
+    tag = run_tag(args.run)
     stamp = timestamp()
     vbat = read_voltage()
-    output = f"logs/experiments/{stamp}-ground-balance-r01.csv"
+    output = f"logs/experiments/{stamp}-ground-balance-{tag}.csv"
     command = (
         "python3 -B -m tools.run_pd_motor_scout "
         "--candidate ground-balance --cold-boot-connected --student-present "

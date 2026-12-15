@@ -79,7 +79,7 @@ class RunBalanceTests(unittest.TestCase):
         return sample
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
-                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0.):
+                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30.):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -88,14 +88,15 @@ class RunBalanceTests(unittest.TestCase):
 
         def factory():
             driver = MDD3AGPIO(self.wiring, student_present=True, ground_balance=True, pi=pi,
-                               clock=clock, lock_path=str(Path(self.directory.name) / 'lock'))
+                               clock=clock, lock_path=str(Path(self.directory.name) / 'lock'),
+                               rate_hz=rate)
             drivers.append(driver)
             return driver
 
         stream = stream or io.StringIO()
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
-            min_duty=min_duty, ki=ki, driver_factory=factory,
+            min_duty=min_duty, ki=ki, rate_hz=rate, driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
         return record, pi, drivers
@@ -300,6 +301,54 @@ class RunBalanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
                     ki=ki, target_deg=self.target, tau_s=.5, vbat=11.5, min_duty=.2,
+                    driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
+
+    def test_fifty_hz_runs_fifty_ticks_per_second_with_a_30_ms_wave(self):
+        path = Path(self.directory.name) / 'run50.csv'
+        with path.open('w', newline='') as stream:
+            record, pi, drivers = self.run_loop(lambda i: (self.target+2, 0.), kp=.03, kd=.001,
+                                                seconds=1., stream=stream, min_duty=.2, tau=.5, rate=50.)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['rate_hz'], 50.)
+        self.assertEqual(record['control_ticks'], 50)
+        self.assertEqual(record['nonzero_commands'], 50)
+        self.assertEqual(record['driver_end']['wave_window_us'], 30_000)
+        self.assertEqual(sum(p.delay for p in pi.sent[-1]), 30_000)
+        self.assert_stopped(pi, drivers)
+        result = subprocess.run([sys.executable, '-B', 'tools/check_log.py', str(path), '--rate', '50'],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_late_sample_deadline_follows_the_rate(self):
+        # One sample 15 ms late: the gap becomes 33+15 = 48 ms at 30 Hz (deadline 50 ms)
+        # but 20+15 = 35 ms at 50 Hz (deadline 30 ms).
+        def late(i):
+            if i == 15:
+                self.late_pi.advance_us(15_000)
+            return (self.target+2, 0.)
+        results = {}
+        for rate in (30., 50.):
+            original = FakeSensor.read
+            def read(sensor, original=original):
+                self.late_pi = sensor.pi
+                return original(sensor)
+            FakeSensor.read = read
+            try:
+                record, pi, drivers = self.run_loop(late, kp=.03, kd=.001, seconds=1., min_duty=.2,
+                                                    tau=.5, rate=rate)
+            finally:
+                FakeSensor.read = original
+            results[rate] = record['status']
+            self.assert_stopped(pi, drivers)
+        self.assertEqual(results, {30.: 'stopped_time', 50.: 'void'})
+
+    def test_unsupported_rate_is_rejected_before_devices(self):
+        called = []
+        for rate in (40., 100., 200., float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    target_deg=self.target, tau_s=.5, vbat=11.5, min_duty=.2, rate_hz=rate,
                     driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
 

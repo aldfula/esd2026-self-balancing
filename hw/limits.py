@@ -46,6 +46,11 @@ BALANCE_MAX_TAU_S = 1.0
 # Ki ceiling, and the integral's duty contribution is clamped to +-BALANCE_MAX_I_DUTY.
 BALANCE_MAX_KI = 0.05
 BALANCE_MAX_I_DUTY = 0.10
+# Student-approved 2026-12-15 11:03: the balance loop may run at 30 or 50 Hz
+# (--rate). The motor driver's finite wave window and deadline follow the rate
+# (1.5 periods: 50 ms at 30 Hz, 30 ms at 50 Hz). The IMU stays at 100 Hz.
+BALANCE_RATES_HZ = (30.0, 50.0)
+BALANCE_MAX_RATE_HZ = 50.0
 
 
 def clamp(value, low, high, name="command"):

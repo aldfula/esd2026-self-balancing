@@ -26,15 +26,22 @@ from hw.mdd3a import _number, input_duties, validate_wiring
 from src.sensing.mpu6050 import SAMPLE_RATE_HZ
 
 
-def command_deadline_s():
-    return 1.5 / SAMPLE_RATE_HZ
+def validate_rate(rate_hz):
+    rate = _number(rate_hz)
+    if not 0 < rate <= max(SAMPLE_RATE_HZ, limits.BALANCE_MAX_RATE_HZ):
+        raise ValueError(f"unsupported control rate {rate_hz!r}")
+    return rate
 
 
-def wave_window_us():
-    return int(command_deadline_s() * 1_000_000)
+def command_deadline_s(rate_hz=SAMPLE_RATE_HZ):
+    return 1.5 / validate_rate(rate_hz)
 
 
-def validate_gpio_config(config):
+def wave_window_us(rate_hz=SAMPLE_RATE_HZ):
+    return int(command_deadline_s(rate_hz) * 1_000_000)
+
+
+def validate_gpio_config(config, rate_hz=SAMPLE_RATE_HZ):
     if not isinstance(config,dict) or set(config) != {"schema","mode","pin_numbering","channels","pwm_hz"}:
         raise ValueError("invalid GPIO configuration fields")
     if config["schema"] != "mdd3a-pigpio-wave-v1" or config["mode"] != "student_supervised_only":
@@ -45,7 +52,7 @@ def validate_gpio_config(config):
         control_ready=False,robot_forward_verified=False,battery_cutoff_verified=False))
     frequency=config["pwm_hz"]
     if (type(frequency) is not int or not 0 < frequency <= 20_000 or
-            1_000_000 % frequency or wave_window_us() % (1_000_000//frequency)):
+            1_000_000 % frequency or wave_window_us(rate_hz) % (1_000_000//frequency)):
         raise ValueError("PWM must fit MDD3A rating and complete integer-us cycles")
     return deepcopy(config)
 
@@ -74,16 +81,17 @@ class Pulse:
     delay: int
 
 
-def plan_wave(config, m1, m2):
+def plan_wave(config, m1, m2, rate_hz=SAMPLE_RATE_HZ):
     """Pure pulse plan. Duty rounds down; first/last intervals clear all pins."""
-    config=validate_gpio_config(config)
+    config=validate_gpio_config(config, rate_hz)
+    window=wave_window_us(rate_hz)
     period=1_000_000//config["pwm_hz"]
     pins=_pins(config)
     mask=sum(1<<pin for pin in pins)
     duties=input_duties(m1)+input_duties(m2)
     widths=tuple(int((Decimal(str(v))*period).to_integral_value(rounding=ROUND_FLOOR))
                  for v in duties)
-    end=wave_window_us()-1
+    end=window-1
     events={0:[0,mask],end:[0,mask]}
     for start in range(1,end,period):
         for pin,width in zip(pins,widths):
@@ -93,7 +101,7 @@ def plan_wave(config, m1, m2):
             if width < period and off < end:
                 events.setdefault(off,[0,0])[1] |= 1<<pin
     times=sorted(events)
-    pulses=tuple(Pulse(*events[t],(times[i+1] if i+1<len(times) else wave_window_us())-t)
+    pulses=tuple(Pulse(*events[t],(times[i+1] if i+1<len(times) else window)-t)
                  for i,t in enumerate(times))
     quantized=((widths[0]-widths[1])/period,(widths[2]-widths[3])/period)
     return pulses,quantized
@@ -109,13 +117,15 @@ class MDD3AGPIO:
     """Explicitly connected, disarmed-by-default output; faults require recreation."""
 
     def __init__(self,config,*,student_present=False,ground_balance=False,pi=None,clock=time.monotonic,
-                 lock_path="/tmp/esd2026-mdd3a-gpio.lock"):
+                 lock_path="/tmp/esd2026-mdd3a-gpio.lock",rate_hz=SAMPLE_RATE_HZ):
         if student_present is not True:
             raise ValueError("student presence confirmation is required before GPIO setup")
         if type(ground_balance) is not bool:
             raise ValueError("invalid ground balance duty profile")
         self._ground_balance=ground_balance
-        self.config=validate_gpio_config(config)
+        self.rate_hz=validate_rate(rate_hz)
+        self._deadline_s=command_deadline_s(self.rate_hz)
+        self.config=validate_gpio_config(config,self.rate_hz)
         self.pins=_pins(self.config)
         self.clock=clock
         self.pi=pi
@@ -203,7 +213,7 @@ class MDD3AGPIO:
             daemon_version=self.daemon_version,armed=self.armed,fault_latched=self.faulted,
             closed=self.closed,zero_command_confirmed=self.zero_command_confirmed,
             last_limited=self.last_limited,last_quantized=self.last_quantized,
-            wave_window_us=wave_window_us(),robot_forward_verified=False,
+            wave_window_us=wave_window_us(self.rate_hz),robot_forward_verified=False,
             control_ready=False,stop_confirmation_kind="daemon_command_ack_only",
             stop_errors=list(self.stop_errors))
         if self._ground_balance:
@@ -242,16 +252,16 @@ class MDD3AGPIO:
             now=_number(self.clock())
             sample=_number(sample_time_s)
             first,second,theta=map(_number,(m1,m2,theta_deg))
-            if (sensor_ok is not True or not 0 <= now-sample < command_deadline_s() or
+            if (sensor_ok is not True or not 0 <= now-sample < self._deadline_s or
                     (self._last_sample is not None and sample <= self._last_sample) or
-                    (self._last_update is not None and not 0 < now-self._last_update < command_deadline_s())):
+                    (self._last_update is not None and not 0 < now-self._last_update < self._deadline_s)):
                 raise ValueError("sensor state, sample freshness or command deadline violation")
             a,b,stopped=limits.limit_motor_commands(first,second,theta,sensor_ok=True,enabled=True,
                                                     ground_balance=self._ground_balance)
             cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY if self._ground_balance else limits.MOTOR_MAX_DUTY
             if stopped is not False or max(abs(_number(a)),abs(_number(b))) > cap:
                 raise ValueError("motor limit gate rejected command")
-            pulses,quantized=plan_wave(self.config,a,b)
+            pulses,quantized=plan_wave(self.config,a,b,self.rate_hz)
             self._quiesce()  # Stop/delete the old wave before allocating another.
             if a != 0 or b != 0:
                 if _checked(self.pi.wave_tx_busy(),"wave_tx_busy") != 0:
@@ -259,11 +269,11 @@ class MDD3AGPIO:
                 _checked(self.pi.wave_add_new(),"wave_add_new")
                 _checked(self.pi.wave_add_generic(pulses),"wave_add_generic")
                 self._wave_id=_checked(self.pi.wave_create(),"wave_create")
-                if not 0 <= _number(self.clock())-sample < command_deadline_s():
+                if not 0 <= _number(self.clock())-sample < self._deadline_s:
                     raise ValueError("sample expired during waveform preparation")
                 self.zero_command_confirmed=False
                 _checked(self.pi.wave_send_once(self._wave_id),"wave_send_once")
-                if not 0 <= _number(self.clock())-sample < command_deadline_s():
+                if not 0 <= _number(self.clock())-sample < self._deadline_s:
                     raise ValueError("sample expired during waveform transmission")
             self.last_limited=(a,b)
             self.last_quantized=quantized

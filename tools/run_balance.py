@@ -32,7 +32,7 @@ import sys
 import time
 
 from hw import limits
-from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
+from hw.mdd3a_gpio import MDD3AGPIO, load_gpio_config
 from src.control.pd import pd_terms
 from src.control.pd_motor_scout import load_config
 from src.sensing.complementary import ComplementaryPitch, finite_number
@@ -79,6 +79,13 @@ def validate_gains(kp, kd):
     return kp, kd
 
 
+def validate_loop_rate(value):
+    value = finite_number(value, 'rate_hz')
+    if value not in limits.BALANCE_RATES_HZ or value > limits.BALANCE_MAX_RATE_HZ:
+        raise ValueError(f'rate must be one of {limits.BALANCE_RATES_HZ} Hz, got {value}')
+    return value
+
+
 MIN_TAU_S = 0.1  # the validated ground PD reference value
 
 
@@ -119,6 +126,7 @@ def reference():
 
 
 def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty, ki=0.,
+                rate_hz=SAMPLE_RATE_HZ,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -127,6 +135,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         raise ValueError('body/gyro bias mismatch')
     kp, kd = validate_gains(kp, kd)
     ki = validate_ki(ki)
+    rate_hz = validate_loop_rate(rate_hz)
     min_duty = validate_min_duty(min_duty)
     tau_s = validate_tau(tau_s)
     target_deg = finite_number(target_deg, 'target_deg')
@@ -137,12 +146,12 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         raise ValueError('run time exceeds BALANCE_MAX_SECONDS')
     stop_tilt = limits.MOTOR_TEST_MAX_TILT_DEG
     start_tilt = limits.MOTOR_TEST_START_TILT_DEG
-    fusion = ComplementaryPitch(tau_s, SAMPLE_RATE_HZ)
+    fusion = ComplementaryPitch(tau_s, rate_hz)
     record = metadata if metadata is not None else {}
     record.update(schema=SCHEMA, status='running', reason='', balance_validated=False,
         kp_duty_per_deg=kp, kd_duty_per_dps=kd, ki_duty_per_deg_s=ki,
         i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
-        rate_hz=SAMPLE_RATE_HZ, max_seconds=seconds, stop_tilt_deg=stop_tilt,
+        rate_hz=rate_hz, sensor_rate_hz=100., max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
         min_duty=min_duty, min_duty_ceiling=limits.BALANCE_MIN_DUTY,
         min_duty_source='student_selected_per_run_unmeasured',
@@ -179,11 +188,11 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         driver.arm(student_present=True)
         notify('BALANCE_RUNNING: release the support. Ctrl+C stops.')
         # The probe read cleared DATA_RDY; wait one control period for a fresh sample.
-        epoch = clock() + 1 / SAMPLE_RATE_HZ
+        epoch = clock() + 1 / rate_hz
         previous = None
         i_term = 0.
-        for tick in range(round(seconds * SAMPLE_RATE_HZ)):
-            delay = epoch + tick / SAMPLE_RATE_HZ - clock()
+        for tick in range(round(seconds * rate_hz)):
+            delay = epoch + tick / rate_hz - clock()
             if delay > 0:
                 sleep(delay)
             before = clock()
@@ -252,9 +261,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     return record
 
 
-def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0.):
+def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -286,12 +295,15 @@ def main():
                         help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
     parser.add_argument('--tau', type=float, required=True,
                         help=f'complementary filter time constant [s], {MIN_TAU_S} <= tau <= {limits.BALANCE_MAX_TAU_S}')
+    parser.add_argument('--rate', type=float, default=SAMPLE_RATE_HZ,
+                        help=f'control loop rate [Hz], one of {limits.BALANCE_RATES_HZ} (default {SAMPLE_RATE_HZ:g})')
     parser.add_argument('--seconds', type=float, default=limits.BALANCE_MAX_SECONDS,
                         help=f'run time, at most {limits.BALANCE_MAX_SECONDS:g} s')
     args = parser.parse_args()
     try:
         kp, kd = validate_gains(args.kp, args.kd)
         ki = validate_ki(args.ki)
+        rate_hz = validate_loop_rate(args.rate)
         min_duty = validate_min_duty(args.min_duty)
         if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
             raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
@@ -302,7 +314,7 @@ def main():
         tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg tau={tau_s:g} s')
+    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg tau={tau_s:g} s rate={rate_hz:g} Hz')
     print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
           f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
@@ -320,7 +332,7 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki)
+    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -337,10 +349,11 @@ def main():
             try:
                 with SMBus(1) as bus:
                     run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
+                        rate_hz=rate_hz,
                         target_deg=target_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
                         max_seconds=args.seconds,
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,
-                                                         ground_balance=True),
+                                                         ground_balance=True, rate_hz=rate_hz),
                         notify=lambda text: print(text, flush=True), metadata=record)
             except Exception as exc:
                 record.update(status='void', reason=f'{type(exc).__name__}: {exc}')

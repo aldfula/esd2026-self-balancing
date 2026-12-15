@@ -3,7 +3,9 @@
 
 The student runs this beside the robot (AGENTS.md 3-1). Import and --help are
 inert. The loop runs at 30 Hz until one of these stops it, then commands zero:
-  - filtered or raw tilt beyond MOTOR_TEST_MAX_TILT_DEG from the upright reference
+  - filtered tilt beyond MOTOR_TEST_MAX_TILT_DEG from the upright reference
+    (the raw accelerometer angle jumps during wheel acceleration, so it is
+    logged but only gated by the driver's MAX_TILT_DEG final cutoff)
   - Ctrl+C
   - BALANCE_MAX_SECONDS elapsed
   - any sensor, timing, filter or driver fault
@@ -107,7 +109,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     record.update(schema=SCHEMA, status='running', reason='', balance_validated=False,
         kp_duty_per_deg=kp, kd_duty_per_dps=kd, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=SAMPLE_RATE_HZ, max_seconds=seconds, stop_tilt_deg=stop_tilt,
-        start_tilt_deg=start_tilt, duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
+        start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
         min_duty=min_duty, min_duty_ceiling=limits.BALANCE_MIN_DUTY,
         min_duty_source='student_selected_per_run_unmeasured',
         deadband_deg=limits.BALANCE_DEADBAND_DEG,
@@ -161,9 +163,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                 rel = filtered - target_deg
                 row.update(theta_filtered_deg=filtered, rel_deg=rel, dt_s=0. if dt is None else dt)
                 raw_rel = sample['theta_deg'] - target_deg
-                if max(abs(rel), abs(raw_rel)) > stop_tilt:
+                if abs(rel) > stop_tilt:
                     record.update(status='stopped_tilt',
-                                  reason=f'tilt beyond +-{stop_tilt:g} deg '
+                                  reason=f'filtered tilt beyond +-{stop_tilt:g} deg '
                                          f'(raw {raw_rel:+.2f}, filtered {rel:+.2f})')
                     row['compute_s'] = clock() - acquired
                     times.append(row['t'])
@@ -258,7 +260,7 @@ def main():
     print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
     print(f'Duty: 0 inside +-{limits.BALANCE_DEADBAND_DEG:g} deg, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
-    print(f'Stops on tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
+    print(f'Stops on filtered tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
           f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print('Floor, fall restraint attached, 2 m clear, power cutoff within reach, pigpiod active.')
     try:

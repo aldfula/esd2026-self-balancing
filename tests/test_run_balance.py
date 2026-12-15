@@ -236,6 +236,28 @@ class RunBalanceTests(unittest.TestCase):
         self.assertTrue(all(abs(float(r['u_comp']) - (limits.BALANCE_MIN_DUTY + float(r['u_request']))) < 1e-9
                             for r in parsed))
 
+    def test_raw_accelerometer_spike_alone_does_not_stop(self):
+        # 0945/1003 runs: wheel acceleration moved the accel angle ~10 deg in one tick
+        # while the gyro stayed near zero. A one-tick raw +15 deg spike must not stop.
+        def profile(i):
+            return (self.target+15, 0.) if i == 12 else (self.target+.2, 0.)
+        stream = io.StringIO()
+        record, pi, drivers = self.run_loop(profile, seconds=1.0, stream=stream)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        spike = [r for r in self.rows(stream) if r['tick'] == '11'][0]
+        self.assertGreater(float(spike['theta_deg']) - self.target, limits.MOTOR_TEST_MAX_TILT_DEG)
+        self.assertLess(abs(float(spike['rel_deg'])), limits.MOTOR_TEST_MAX_TILT_DEG)
+        self.assert_stopped(pi, drivers)
+
+    def test_raw_beyond_final_cutoff_still_zeroes_through_driver(self):
+        # Driver-side MAX_TILT_DEG gate on the raw angle stays as the final cutoff.
+        def profile(i):
+            return (limits.MAX_TILT_DEG+5, 0.) if i == 12 else (self.target+.2, 0.)
+        record, pi, drivers = self.run_loop(profile, seconds=1.0)
+        self.assertEqual(record['status'], 'void')
+        self.assertIn('limit gate', record['reason'])
+        self.assert_stopped(pi, drivers)
+
     def test_tilt_stop_reason_names_raw_and_filtered(self):
         def profile(i):
             return (self.target+2, 0.) if i < 10 else (self.target+limits.MOTOR_TEST_MAX_TILT_DEG+5, 0.)

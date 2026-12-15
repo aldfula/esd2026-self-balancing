@@ -27,15 +27,18 @@ class FakeSensor:
 
     PERIOD_S = .010
 
-    def __init__(self, pi, physical, profile):
+    def __init__(self, pi, physical, profile, period_s=None, smplrt_div=None):
         self.pi = pi
         self.physical = physical
         self.profile = profile
         self.reads = 0
         self.last_read = None
+        if period_s is not None:
+            self.PERIOD_S = period_s
+        self.smplrt_div = smplrt_div
 
     def configure(self, sleep):
-        return {}
+        return {} if self.smplrt_div is None else {'SMPLRT_DIV': self.smplrt_div}
 
     def read(self):
         now = self.pi.clock.value
@@ -80,10 +83,12 @@ class RunBalanceTests(unittest.TestCase):
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
                  min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0., gate=0., kv=0.,
-                 v_tau=.3, kp_far=0., knee=2., kd_far=0.):
+                 v_tau=.3, kp_far=0., knee=2., kd_far=0., sensor_div='auto'):
         clock = Clock()
         pi = FakePi(clock)
-        sensor = FakeSensor(pi, self.unit_sample, profile)
+        div = balance.sensor_divider(rate) if sensor_div == 'auto' else sensor_div
+        sensor = FakeSensor(pi, self.unit_sample, profile, period_s=1. / (1000. / (1 + div)),
+                            smplrt_div=div)
         sensor.target = self.target
         drivers = []
 
@@ -348,7 +353,7 @@ class RunBalanceTests(unittest.TestCase):
 
     def test_unsupported_rate_is_rejected_before_devices(self):
         called = []
-        for rate in (40., 100., 200., float('nan')):
+        for rate in (40., 150., 200., float('nan')):
             with self.assertRaises(ValueError):
                 balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
                     target_deg=self.target, tau_s=.5, vbat=11.5, min_duty=.2, rate_hz=rate,
@@ -609,6 +614,44 @@ class RunBalanceTests(unittest.TestCase):
                     target_deg=self.target, tau_s=1., vbat=11.5, min_duty=.15, rate_hz=50., kd_far=kd_far,
                     driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
+
+    def test_hundred_hz_runs_with_a_15_ms_wave_and_a_200_hz_imu(self):
+        path = Path(self.directory.name) / 'run100.csv'
+        with path.open('w', newline='') as stream:
+            record, pi, drivers = self.run_loop(lambda i: (self.target+2, 0.), kp=.03, kd=.001,
+                                                seconds=1., stream=stream, min_duty=.15, tau=1., rate=100.)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['control_ticks'], 100)
+        self.assertEqual((record['sensor_smplrt_div'], record['sensor_rate_hz']), (4, 200.))
+        self.assertEqual(record['driver_end']['wave_window_us'], 15_000)
+        self.assertEqual(sum(p.delay for p in pi.sent[-1]), 15_000)
+        self.assert_stopped(pi, drivers)
+        result = subprocess.run([sys.executable, '-B', 'tools/check_log.py', str(path), '--rate', '100'],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_hundred_hz_with_a_100_hz_imu_is_rejected(self):
+        record, pi, drivers = self.run_loop(lambda i: (self.target+2, 0.), seconds=.5, rate=100., sensor_div=9)
+        self.assertEqual(record['status'], 'void')
+        self.assertIn('SMPLRT_DIV', record['reason'])
+        self.assertEqual(pi.sent, [])
+
+    def test_sensor_divider_by_rate_and_mpu_register_override(self):
+        from src.sensing.mpu6050 import MPU6050
+        self.assertEqual([balance.sensor_divider(r) for r in (30., 50., 100.)], [9, 9, 4])
+        class Bus:
+            def __init__(self): self.mem = {0x75: 0x68, 0x3A: 1}
+            def read_byte_data(self, a, reg): return self.mem.get(reg, 0)
+            def write_byte_data(self, a, reg, value): self.mem[reg] = 0 if (reg, value) == (0x6B, 0x80) else value
+        for div in (9, 4):
+            bus = Bus()
+            regs = MPU6050(bus, smplrt_div=div).configure(sleep=lambda s: None)
+            self.assertEqual(regs['SMPLRT_DIV'], div)
+            self.assertEqual(bus.mem[0x19], div)
+        self.assertEqual(MPU6050(Bus()).configure(sleep=lambda s: None)['SMPLRT_DIV'], 9)
+        for bad in (5, 0, 9.0):
+            with self.assertRaises(ValueError):
+                MPU6050(Bus(), smplrt_div=bad)
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

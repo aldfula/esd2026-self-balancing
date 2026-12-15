@@ -80,7 +80,7 @@ class RunBalanceTests(unittest.TestCase):
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
                  min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0., gate=0., kv=0.,
-                 v_tau=.3):
+                 v_tau=.3, kp_far=0., knee=2.):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -98,7 +98,7 @@ class RunBalanceTests(unittest.TestCase):
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
             min_duty=min_duty, ki=ki, rate_hz=rate, target_offset_deg=offset, accel_gate_g=gate,
-            kv=kv, v_tau_s=v_tau,
+            kv=kv, v_tau_s=v_tau, kp_far=kp_far, kp_knee_deg=knee,
             driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
@@ -542,6 +542,41 @@ class RunBalanceTests(unittest.TestCase):
                 balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
                     target_deg=self.target, tau_s=1., vbat=11.5, min_duty=.15, rate_hz=50., kv=kv,
                     v_tau_s=v_tau, driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
+
+    def test_gain_schedule_math(self):
+        self.assertEqual(balance.scheduled_extra(5., .03, 0., 2.), 0.)
+        self.assertEqual(balance.scheduled_extra(1.5, .03, .10, 2.), 0.)
+        self.assertAlmostEqual(balance.scheduled_extra(4., .03, .10, 2.), .07 * 2)
+        self.assertAlmostEqual(balance.scheduled_extra(-4., .03, .10, 2.), -.07 * 2)
+
+    def test_gain_schedule_leaves_small_tilt_unchanged_and_steepens_large_tilt(self):
+        outs = {}
+        for tilt in (1., 4.):
+            for kp_far in (0., .10):
+                stream = io.StringIO()
+                record, _, _ = self.run_loop(lambda i, t=tilt: (self.target, 0.) if i == 0 else (self.target+t, 0.),
+                                             kp=.03, kd=.001, seconds=.5, stream=stream, min_duty=.15, tau=.1,
+                                             rate=50., kp_far=kp_far, knee=2.)
+                self.assertEqual(record['status'], 'stopped_time', record['reason'])
+                self.assertEqual(record['kp_far_duty_per_deg'], kp_far)
+                outs[tilt, kp_far] = self.rows(stream)[-1]
+        self.assertEqual(outs[1., 0.]['u_l'], outs[1., .10]['u_l'])
+        self.assertEqual(float(outs[1., .10]['p_extra']), 0.)
+        rel = float(outs[4., .10]['rel_deg'])
+        self.assertAlmostEqual(float(outs[4., .10]['p_extra']), .07 * (rel - 2.))
+        self.assertAlmostEqual(float(outs[4., .10]['p_term']) - float(outs[4., 0.]['p_term']), .07 * (rel - 2.))
+        self.assertGreater(float(outs[4., .10]['u_l']), float(outs[4., 0.]['u_l']) + .1)
+
+    def test_gain_schedule_out_of_range_is_rejected_before_devices(self):
+        called = []
+        low, high = limits.BALANCE_KP_KNEE_RANGE_DEG
+        for kp_far, knee in ((.02, 2.), (limits.BALANCE_MAX_KP_FAR + .01, 2.), (.1, low - .1), (.1, high + 1),
+                             (float('nan'), 2.)):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    target_deg=self.target, tau_s=1., vbat=11.5, min_duty=.15, rate_hz=50., kp_far=kp_far,
+                    kp_knee_deg=knee, driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
 
     def test_inside_deadband_sends_no_motion(self):

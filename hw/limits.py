@@ -74,6 +74,10 @@ BALANCE_STOP_TILT_DEG = 30.0
 BALANCE_MAX_KV_DEG = 10.0
 BALANCE_MAX_SPEED_TILT_DEG = 3.0
 BALANCE_V_TAU_RANGE_S = (0.05, 2.0)
+# Student-approved 2026-12-15 13:45: tilt-scheduled proportional gain. Beyond
+# --kp-knee degrees the slope becomes --kp-far (>= Kp); inside it Kp is unchanged.
+BALANCE_MAX_KP_FAR = 0.20
+BALANCE_KP_KNEE_RANGE_DEG = (0.5, 10.0)
 
 
 def clamp(value, low, high, name="command"):

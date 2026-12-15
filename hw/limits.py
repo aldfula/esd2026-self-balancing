@@ -42,6 +42,10 @@ BALANCE_DEADBAND_DEG = 0.5
 # Student-approved 2026-12-15 10:12: complementary filter time constant for the
 # balance loop is chosen per run (--tau) in [0.1, BALANCE_MAX_TAU_S] seconds.
 BALANCE_MAX_TAU_S = 1.0
+# Student-approved 2026-12-15 10:47: optional integral term for the balance loop.
+# Ki ceiling, and the integral's duty contribution is clamped to +-BALANCE_MAX_I_DUTY.
+BALANCE_MAX_KI = 0.05
+BALANCE_MAX_I_DUTY = 0.10
 
 
 def clamp(value, low, high, name="command"):

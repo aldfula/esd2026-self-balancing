@@ -79,7 +79,7 @@ class RunBalanceTests(unittest.TestCase):
         return sample
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
-                 min_duty=limits.BALANCE_MIN_DUTY, tau=None):
+                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0.):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -95,7 +95,7 @@ class RunBalanceTests(unittest.TestCase):
         stream = stream or io.StringIO()
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
-            min_duty=min_duty, driver_factory=factory,
+            min_duty=min_duty, ki=ki, driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
         return record, pi, drivers
@@ -258,6 +258,50 @@ class RunBalanceTests(unittest.TestCase):
         self.assertGreater(record['nonzero_commands'], 10)
         for r in rows[1:]:
             self.assertEqual(float(r['u_comp']) > 0, float(r['u_request']) > 0)
+
+    def test_zero_ki_keeps_pd_request_unchanged(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target+2, 5.), kp=.03, kd=.001, seconds=.5,
+                                     stream=stream, min_duty=.2, tau=.5, ki=0.)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        for r in self.rows(stream):
+            self.assertEqual(float(r['i_term']), 0.)
+            self.assertAlmostEqual(float(r['u_request']), float(r['p_term']) + float(r['d_term']))
+
+    def test_integral_grows_with_a_constant_tilt(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target-2, 0.), kp=.03, kd=.001, seconds=1.,
+                                     stream=stream, min_duty=.2, tau=.5, ki=.02)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['ki_duty_per_deg_s'], .02)
+        rows = self.rows(stream)
+        values = [float(r['i_term']) for r in rows]
+        self.assertTrue(all(b < a for a, b in zip(values[1:], values[2:])), values)
+        expected = sum(.02 * float(r['rel_deg']) * float(r['dt_s']) for r in rows)
+        self.assertAlmostEqual(values[-1], expected)
+        for r in rows:
+            self.assertAlmostEqual(float(r['u_request']),
+                                   float(r['p_term']) + float(r['d_term']) + float(r['i_term']))
+
+    def test_integral_is_clamped(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target+4, 0.), kp=.03, kd=.001, seconds=3.,
+                                     stream=stream, min_duty=.2, tau=.5, ki=limits.BALANCE_MAX_KI)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        values = [float(r['i_term']) for r in self.rows(stream)]
+        self.assertAlmostEqual(max(values), limits.BALANCE_MAX_I_DUTY)
+        self.assertLessEqual(max(values), limits.BALANCE_MAX_I_DUTY)
+        self.assertAlmostEqual(balance.integrate(0., limits.BALANCE_MAX_KI, -1e6, .03),
+                               -limits.BALANCE_MAX_I_DUTY)
+
+    def test_ki_out_of_range_is_rejected_before_devices(self):
+        called = []
+        for ki in (-.001, limits.BALANCE_MAX_KI + .001, float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    ki=ki, target_deg=self.target, tau_s=.5, vbat=11.5, min_duty=.2,
+                    driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

@@ -17,7 +17,7 @@ stop within one wave window if this process stalls. This is a look-and-see run,
 not a pre-registered experiment; do not cite it as a performance result.
 
 Run from the repository root:
-  python3 -B -m tools.run_balance --kp 0.015 --kd 0.002 --min-duty 0.3 --tau 0.5
+  python3 -B -m tools.run_balance --kp 0.03 --kd 0.001 --ki 0.02 --min-duty 0.2 --tau 0.5
 """
 
 import argparse
@@ -49,7 +49,24 @@ TOKEN = 'START_BALANCE'
 FIELDS = ('t', 'tick', 'theta_deg', 'gyro_dps', 'wheel_l', 'wheel_r', 'u_l', 'u_r',
           'vbat', 'i2c_err', 'valid', 'error', 'read_s', 'compute_s',
           'theta_filtered_deg', 'rel_deg', 'dt_s', 'p_term', 'd_term',
-          'u_request', 'u_comp', 'u_limited')
+          'i_term', 'u_request', 'u_comp', 'u_limited')
+
+
+def validate_ki(ki):
+    ki = finite_number(ki, 'ki')
+    if not 0 <= ki <= limits.BALANCE_MAX_KI:
+        raise ValueError(f'ki must be in [0, {limits.BALANCE_MAX_KI}], got {ki}')
+    return ki
+
+
+def integrate(i_term, ki, rel_deg, dt_s):
+    """Clamped integral contribution in duty units (anti-windup by clamping)."""
+    cap = limits.BALANCE_MAX_I_DUTY
+    if not 0 < cap <= limits.MOTOR_GROUND_BALANCE_MAX_DUTY:
+        raise ValueError('invalid integral duty cap')
+    value = finite_number(i_term, 'i_term') + validate_ki(ki) * finite_number(rel_deg, 'rel_deg') * \
+        finite_number(dt_s, 'dt_s')
+    return min(max(value, -cap), cap)
 
 
 def validate_gains(kp, kd):
@@ -101,7 +118,7 @@ def reference():
     return config['pd']['target_deg'], config['tau_s']
 
 
-def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty,
+def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty, ki=0.,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -109,6 +126,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     if bias['bias_dps'] != body['gyro_bias_dps']:
         raise ValueError('body/gyro bias mismatch')
     kp, kd = validate_gains(kp, kd)
+    ki = validate_ki(ki)
     min_duty = validate_min_duty(min_duty)
     tau_s = validate_tau(tau_s)
     target_deg = finite_number(target_deg, 'target_deg')
@@ -122,7 +140,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     fusion = ComplementaryPitch(tau_s, SAMPLE_RATE_HZ)
     record = metadata if metadata is not None else {}
     record.update(schema=SCHEMA, status='running', reason='', balance_validated=False,
-        kp_duty_per_deg=kp, kd_duty_per_dps=kd, target_deg=target_deg, tau_s=fusion.tau_s,
+        kp_duty_per_deg=kp, kd_duty_per_dps=kd, ki_duty_per_deg_s=ki,
+        i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=SAMPLE_RATE_HZ, max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
         min_duty=min_duty, min_duty_ceiling=limits.BALANCE_MIN_DUTY,
@@ -162,6 +181,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         # The probe read cleared DATA_RDY; wait one control period for a fresh sample.
         epoch = clock() + 1 / SAMPLE_RATE_HZ
         previous = None
+        i_term = 0.
         for tick in range(round(seconds * SAMPLE_RATE_HZ)):
             delay = epoch + tick / SAMPLE_RATE_HZ - clock()
             if delay > 0:
@@ -188,6 +208,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                     writer.put(row)
                     break
                 terms = pd_terms(filtered, sample['gyro_dps'], kp=kp, kd=kd, target_deg=target_deg)
+                i_term = integrate(i_term, ki, rel, row['dt_s'])
+                terms = dict(terms, i_term=i_term, u_request=terms['u_request'] + i_term)
                 command = compensate(terms['u_request'], kp, min_duty)
                 state = driver.update(command, command, sample['theta_deg'],
                                       sample_time_s=acquired, sensor_ok=True)
@@ -230,9 +252,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     return record
 
 
-def next_output(directory, stamp, kp, kd, min_duty, tau_s):
+def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0.):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-min{min_duty:g}-tau{tau_s:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -255,6 +277,9 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--kp', type=float, required=True,
                         help=f'duty per deg, 0 < kp <= {limits.BALANCE_MAX_KP}')
+    parser.add_argument('--ki', type=float, default=0.,
+                        help=f'duty per deg*s, 0 <= ki <= {limits.BALANCE_MAX_KI} (default 0); '
+                             f'integral contribution clamped to +-{limits.BALANCE_MAX_I_DUTY}')
     parser.add_argument('--kd', type=float, required=True,
                         help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
     parser.add_argument('--min-duty', type=float, required=True,
@@ -266,6 +291,7 @@ def main():
     args = parser.parse_args()
     try:
         kp, kd = validate_gains(args.kp, args.kd)
+        ki = validate_ki(args.ki)
         min_duty = validate_min_duty(args.min_duty)
         if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
             raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
@@ -276,7 +302,7 @@ def main():
         tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
+    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg tau={tau_s:g} s')
     print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
           f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
@@ -294,7 +320,7 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty, tau_s)
+    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -310,7 +336,7 @@ def main():
             meta.flush()
             try:
                 with SMBus(1) as bus:
-                    run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd,
+                    run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
                         target_deg=target_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
                         max_seconds=args.seconds,
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,

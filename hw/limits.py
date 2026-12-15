@@ -25,6 +25,13 @@ MOTOR_GROUND_BALANCE_RECOVERY_S = 0.30
 MOTOR_GROUND_BALANCE_UPRIGHT_HOLD_S = 0.30
 MOTOR_GROUND_BALANCE_DISTURBANCE_MARGIN_S = 0.50
 
+# Student-approved 2026-12-15 09:23 for the supervised continuous balance loop
+# (tools/run_balance.py). Run-time and gain ceilings only; the duty cap stays
+# MOTOR_GROUND_BALANCE_MAX_DUTY and the tilt stop stays MOTOR_TEST_MAX_TILT_DEG.
+BALANCE_MAX_SECONDS = 30.0
+BALANCE_MAX_KP = 0.05
+BALANCE_MAX_KD = 0.01
+
 
 def clamp(value, low, high, name="command"):
     """Return (bounded value, clipped); reject non-finite input and bounds."""

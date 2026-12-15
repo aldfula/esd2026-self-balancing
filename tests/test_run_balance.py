@@ -1,0 +1,199 @@
+"""Continuous balance loop PC tests: real filter/PD/driver code, fake I2C/clock/GPIO."""
+
+import io
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from hw import limits
+from hw.mdd3a_gpio import MDD3AGPIO, load_gpio_config
+from src.sensing.imu_calib import convert_sample, load_body_pitch, load_gyro_bias
+from tools import run_balance as balance
+from test_mdd3a_gpio import PINS, Clock, FakePi
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeSensor:
+    """Returns a scripted (angle, rate) per read; index -> (deg, dps) or an exception."""
+
+    def __init__(self, pi, physical, profile):
+        self.pi = pi
+        self.physical = physical
+        self.profile = profile
+        self.reads = 0
+
+    def configure(self, sleep):
+        return {}
+
+    def read(self):
+        index = self.reads
+        self.reads += 1
+        self.pi.advance_us(1000)
+        value = self.profile(index)
+        if isinstance(value, BaseException):
+            raise value
+        if value == 'late':
+            self.pi.advance_us(60_000)
+            value = (self.target, 0.)
+        return self.physical(*value)
+
+
+class RunBalanceTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.bias = load_gyro_bias(ROOT / 'config/imu_gyro_bias.json')
+        self.body = load_body_pitch(ROOT / 'config/imu_body_pitch_preview.json')
+        self.wiring = load_gpio_config(ROOT / 'config/mdd3a_gpio.json')
+        self.target, self.tau = balance.reference()
+
+    def unit_sample(self, angle, rate):
+        up = [self.body['up_reference_sensor'][a] for a in 'xyz']
+        axis = [self.body['pitch_axis_sensor'][a] for a in 'xyz']
+        cross = [axis[1]*up[2]-axis[2]*up[1], axis[2]*up[0]-axis[0]*up[2], axis[0]*up[1]-axis[1]*up[0]]
+        radians = math.radians(-angle)
+        accel = [u*math.cos(radians)+c*math.sin(radians) for u, c in zip(up, cross)]
+        gyro = [self.bias['bias_dps'][a]+x*rate for a, x in zip('xyz', axis)]
+        raw = tuple(round(a*16384) for a in accel)+(0,)+tuple(round(g*131) for g in gyro)
+        sample = convert_sample(struct.pack('>7h', *raw))
+        for a, v in zip('xyz', accel):
+            sample[f'a{a}_g'] = v
+        for a, v in zip('xyz', gyro):
+            sample[f'g{a}_dps'] = v
+        return sample
+
+    def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None):
+        clock = Clock()
+        pi = FakePi(clock)
+        sensor = FakeSensor(pi, self.unit_sample, profile)
+        sensor.target = self.target
+        drivers = []
+
+        def factory():
+            driver = MDD3AGPIO(self.wiring, student_present=True, ground_balance=True, pi=pi,
+                               clock=clock, lock_path=str(Path(self.directory.name) / 'lock'))
+            drivers.append(driver)
+            return driver
+
+        stream = stream or io.StringIO()
+        record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
+            target_deg=self.target, tau_s=self.tau, vbat=11.5, driver_factory=factory,
+            clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
+            max_seconds=seconds, countdown_seconds=1)
+        return record, pi, drivers
+
+    def assert_stopped(self, pi, drivers):
+        self.assertEqual(len(drivers), 1)
+        self.assertTrue(drivers[0].closed)
+        self.assertIsNone(pi.active)
+        self.assertEqual([pi.state[p] for p in PINS], [0]*len(PINS))
+
+    def test_time_limit_runs_every_tick_with_nonzero_commands(self):
+        record, pi, drivers = self.run_loop(lambda i: (self.target+3, 0.), seconds=1.0)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['control_ticks'], 30)
+        self.assertEqual(record['nonzero_commands'], 30)
+        self.assertGreater(len(pi.sent), 0)
+        self.assert_stopped(pi, drivers)
+
+    def test_tilt_beyond_limit_stops_and_zeroes(self):
+        def profile(i):
+            return (self.target+2, 0.) if i < 10 else (self.target+limits.MOTOR_TEST_MAX_TILT_DEG+5, 0.)
+        record, pi, drivers = self.run_loop(profile, seconds=5.0)
+        self.assertEqual(record['status'], 'stopped_tilt', record['reason'])
+        self.assertGreater(record['control_ticks'], 0)
+        self.assertGreater(record['nonzero_commands'], 0)
+        self.assertLess(record['control_ticks'], 150)
+        self.assert_stopped(pi, drivers)
+
+    def test_ctrl_c_stops_and_zeroes(self):
+        def profile(i):
+            return KeyboardInterrupt() if i == 20 else (self.target+2, 0.)
+        record, pi, drivers = self.run_loop(profile, seconds=5.0)
+        self.assertEqual(record['status'], 'stopped_by_student')
+        self.assertGreater(record['nonzero_commands'], 0)
+        self.assert_stopped(pi, drivers)
+
+    def test_late_sample_voids_and_zeroes(self):
+        record, pi, drivers = self.run_loop(lambda i: 'late' if i == 15 else (self.target+2, 0.), seconds=5.0)
+        self.assertEqual(record['status'], 'void')
+        self.assertGreater(record['nonzero_commands'], 0)
+        self.assert_stopped(pi, drivers)
+
+    def test_start_outside_gate_never_arms(self):
+        record, pi, drivers = self.run_loop(lambda i: (self.target+limits.MOTOR_TEST_START_TILT_DEG+1, 0.))
+        self.assertEqual(record['status'], 'void')
+        self.assertIn('start angle', record['reason'])
+        self.assertEqual(pi.sent, [])
+        self.assertEqual(record['control_ticks'], 0)
+        self.assert_stopped(pi, drivers)
+
+    def test_command_sign_follows_tilt(self):
+        forward, pi, _ = self.run_loop(lambda i: (self.target+3, 0.), seconds=.5)
+        back, pi_back, _ = self.run_loop(lambda i: (self.target-3, 0.), seconds=.5)
+        self.assertEqual(forward['status'], 'stopped_time')
+        self.assertEqual(back['status'], 'stopped_time')
+        stream = io.StringIO()
+        self.run_loop(lambda i: (self.target+3, 0.), seconds=.5, stream=stream)
+        rows = stream.getvalue().splitlines()
+        header = rows[0].split(',')
+        last = dict(zip(header, rows[-1].split(',')))
+        self.assertGreater(float(last['u_l']), 0)
+        self.assertEqual(last['u_l'], last['u_r'])
+        stream = io.StringIO()
+        self.run_loop(lambda i: (self.target-3, 0.), seconds=.5, stream=stream)
+        rows = stream.getvalue().splitlines()
+        last = dict(zip(header, rows[-1].split(',')))
+        self.assertLess(float(last['u_l']), 0)
+
+    def test_duty_never_exceeds_cap(self):
+        # Probe upright, then a request above the 60% cap: .05*~9deg + .01*30dps > .6.
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target, 0.) if i == 0 else (self.target+6, 30.),
+                                     kp=limits.BALANCE_MAX_KP, kd=limits.BALANCE_MAX_KD,
+                                     seconds=.5, stream=stream)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        rows = stream.getvalue().splitlines()
+        header = rows[0].split(',')
+        parsed = [dict(zip(header, r.split(','))) for r in rows[1:]]
+        self.assertGreater(max(float(r['u_request']) for r in parsed), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+        duties = [abs(float(r['u_l'])) for r in parsed]
+        self.assertAlmostEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+
+    def test_gain_and_time_caps_rejected_before_devices(self):
+        called = []
+        for kp, kd, seconds in ((limits.BALANCE_MAX_KP*1.01, 0., 1.), (0., 0., 1.),
+                                (.01, limits.BALANCE_MAX_KD*1.01, 1.), (.01, -.001, 1.),
+                                (.01, 0., limits.BALANCE_MAX_SECONDS+1), (float('nan'), 0., 1.)):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=kp, kd=kd,
+                    target_deg=self.target, tau_s=self.tau, vbat=11.5,
+                    driver_factory=lambda: called.append(1), max_seconds=seconds)
+        self.assertEqual(called, [])
+
+    def test_time_limited_log_passes_check_log(self):
+        path = Path(self.directory.name) / 'run.csv'
+        with path.open('w', newline='') as stream:
+            record, _, _ = self.run_loop(lambda i: (self.target+1, 0.), seconds=2.0, stream=stream)
+        self.assertEqual(record['status'], 'stopped_time')
+        result = subprocess.run([sys.executable, '-B', 'tools/check_log.py', str(path), '--rate', '30'],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_import_and_help_are_inert(self):
+        result = subprocess.run([sys.executable, '-B', '-c',
+            "import sys, tools.run_balance; assert 'pigpio' not in sys.modules and 'smbus2' not in sys.modules"],
+            cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = subprocess.run([sys.executable, '-B', '-m', 'tools.run_balance', '--help'],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

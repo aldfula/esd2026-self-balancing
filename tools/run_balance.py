@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Student-operated continuous balance loop: complementary filter + PD.
+
+The student runs this beside the robot (AGENTS.md 3-1). Import and --help are
+inert. The loop runs at 30 Hz until one of these stops it, then commands zero:
+  - filtered or raw tilt beyond MOTOR_TEST_MAX_TILT_DEG from the upright reference
+  - Ctrl+C
+  - BALANCE_MAX_SECONDS elapsed
+  - any sensor, timing, filter or driver fault
+Each pigpio command is a finite one-shot wave that ends Low, so the motors also
+stop within one wave window if this process stalls. This is a look-and-see run,
+not a pre-registered experiment; do not cite it as a performance result.
+
+Run from the repository root:
+  python3 -B -m tools.run_balance --kp 0.015 --kd 0.002
+"""
+
+import argparse
+from copy import deepcopy
+from datetime import datetime
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
+
+from hw import limits
+from hw.mdd3a_gpio import MDD3AGPIO, command_deadline_s, load_gpio_config
+from src.control.pd import pd_terms
+from src.control.pd_motor_scout import load_config
+from src.sensing.complementary import ComplementaryPitch, finite_number
+from src.sensing.imu_calib import (apply_body_pitch, apply_gyro_bias, load_body_pitch,
+                                   load_gyro_bias, validate_body_pitch, validate_gyro_bias)
+from src.sensing.mpu6050 import SAMPLE_RATE_HZ
+from tools.collect_imu import CSVWriter
+
+ROOT = Path(__file__).resolve().parents[1]
+REFERENCE_CONFIG = ROOT / 'config/pd_motor_scout_ground_balance.json'
+COUNTDOWN_SECONDS = 5
+SCHEMA = 'balance-continuous-v1'
+TOKEN = 'START_BALANCE'
+FIELDS = ('t', 'tick', 'theta_deg', 'gyro_dps', 'wheel_l', 'wheel_r', 'u_l', 'u_r',
+          'vbat', 'i2c_err', 'valid', 'error', 'read_s', 'compute_s',
+          'theta_filtered_deg', 'rel_deg', 'dt_s', 'p_term', 'd_term',
+          'u_request', 'u_limited')
+
+
+def validate_gains(kp, kd):
+    kp = finite_number(kp, 'kp')
+    kd = finite_number(kd, 'kd')
+    if not 0 < kp <= limits.BALANCE_MAX_KP:
+        raise ValueError(f'kp must be in (0, {limits.BALANCE_MAX_KP}], got {kp}')
+    if not 0 <= kd <= limits.BALANCE_MAX_KD:
+        raise ValueError(f'kd must be in [0, {limits.BALANCE_MAX_KD}], got {kd}')
+    return kp, kd
+
+
+def reference():
+    """Upright target and filter constant from the validated ground config."""
+    config = load_config(REFERENCE_CONFIG)
+    return config['pd']['target_deg'], config['tau_s']
+
+
+def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
+                driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
+                metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
+    """All device dependencies are injected; PC tests pass fakes only."""
+    bias, body = validate_gyro_bias(bias), validate_body_pitch(body)
+    if bias['bias_dps'] != body['gyro_bias_dps']:
+        raise ValueError('body/gyro bias mismatch')
+    kp, kd = validate_gains(kp, kd)
+    target_deg = finite_number(target_deg, 'target_deg')
+    if finite_number(vbat, 'vbat') <= 0:
+        raise ValueError('positive manual pre-run voltage required')
+    seconds = limits.BALANCE_MAX_SECONDS if max_seconds is None else finite_number(max_seconds, 'seconds')
+    if not 0 < seconds <= limits.BALANCE_MAX_SECONDS:
+        raise ValueError('run time exceeds BALANCE_MAX_SECONDS')
+    stop_tilt = limits.MOTOR_TEST_MAX_TILT_DEG
+    start_tilt = limits.MOTOR_TEST_START_TILT_DEG
+    fusion = ComplementaryPitch(tau_s, SAMPLE_RATE_HZ)
+    record = metadata if metadata is not None else {}
+    record.update(schema=SCHEMA, status='running', reason='', balance_validated=False,
+        kp_duty_per_deg=kp, kd_duty_per_dps=kd, target_deg=target_deg, tau_s=fusion.tau_s,
+        rate_hz=SAMPLE_RATE_HZ, max_seconds=seconds, stop_tilt_deg=stop_tilt,
+        start_tilt_deg=start_tilt, duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
+        final_tilt_cutoff_deg=limits.MAX_TILT_DEG, vbat=vbat, vbat_source='manual_pre_run',
+        gyro_bias=deepcopy(bias), body_pitch=deepcopy(body),
+        control_ticks=0, nonzero_commands=0, i2c_err=0, stop_t=None, stop_errors=[])
+    writer = CSVWriter(stream, diagnostics=True, fields=FIELDS)
+    driver = None
+    times = []
+
+    def read():
+        try:
+            return sensor.read()
+        except OSError:
+            record['i2c_err'] += 1
+            raise
+
+    def corrected(sample):
+        return apply_body_pitch(apply_gyro_bias(sample, bias), body)
+
+    try:
+        driver = driver_factory()
+        record['registers_start'] = sensor.configure(sleep=sleep)
+        for remaining in range(countdown_seconds, 0, -1):
+            notify(f'READY_IN: {remaining}  (hold the body upright)')
+            sleep(1.)
+        probe = corrected(read())
+        start_rel = probe['theta_deg'] - target_deg
+        record['start_rel_deg'] = start_rel
+        if abs(start_rel) > start_tilt:
+            raise ValueError(f'start angle {start_rel:+.2f} deg is outside +-{start_tilt:g} deg')
+        driver.arm(student_present=True)
+        notify('BALANCE_RUNNING: release the support. Ctrl+C stops.')
+        epoch = clock()
+        previous = None
+        for tick in range(round(seconds * SAMPLE_RATE_HZ)):
+            delay = epoch + tick / SAMPLE_RATE_HZ - clock()
+            if delay > 0:
+                sleep(delay)
+            before = clock()
+            row = dict(tick=tick, vbat=vbat, i2c_err=record['i2c_err'], valid=1, error='',
+                       wheel_l='', wheel_r='', u_l=0., u_r=0.)
+            try:
+                sample = corrected(read())
+                acquired = clock()
+                row.update(t=acquired - epoch, read_s=acquired - before,
+                           theta_deg=sample['theta_deg'], gyro_dps=sample['gyro_dps'])
+                dt = None if previous is None else acquired - previous
+                filtered = fusion.update(sample['theta_deg'], sample['gyro_dps'], dt)
+                rel = filtered - target_deg
+                row.update(theta_filtered_deg=filtered, rel_deg=rel, dt_s=0. if dt is None else dt)
+                if max(abs(rel), abs(sample['theta_deg'] - target_deg)) > stop_tilt:
+                    record.update(status='stopped_tilt',
+                                  reason=f'tilt {rel:+.2f} deg beyond +-{stop_tilt:g} deg')
+                    row['compute_s'] = clock() - acquired
+                    times.append(row['t'])
+                    writer.put(row)
+                    break
+                terms = pd_terms(filtered, sample['gyro_dps'], kp=kp, kd=kd, target_deg=target_deg)
+                state = driver.update(terms['u_request'], terms['u_request'], sample['theta_deg'],
+                                      sample_time_s=acquired, sensor_ok=True)
+                q = tuple(finite_number(x, 'quantized command') for x in state['last_quantized'])
+                row.update(terms, u_limited=state['last_limited'][0], u_l=q[0], u_r=q[1],
+                           compute_s=clock() - acquired)
+                if any(q):
+                    record['nonzero_commands'] += 1
+                previous = acquired
+                record['control_ticks'] += 1
+                times.append(row['t'])
+            except Exception as exc:
+                row.setdefault('t', clock() - epoch)
+                row.update(valid=0, i2c_err=record['i2c_err'], error=f'{type(exc).__name__}: {exc}')
+                writer.put(row)
+                raise
+            writer.put(row)
+        else:
+            record.update(status='stopped_time', reason=f'{seconds:g} s elapsed')
+    except KeyboardInterrupt:
+        record.update(status='stopped_by_student', reason='Ctrl+C')
+    except Exception as exc:
+        record.update(status='void', reason=f'{type(exc).__name__}: {exc}')
+    finally:
+        if driver is not None:
+            try:
+                record['driver_end'] = driver.close()
+            except Exception as exc:
+                record['stop_errors'].append(str(exc))
+                record.update(status='void', reason=f'stop not confirmed: {exc}')
+            record['stop_t'] = clock()
+        try:
+            writer.close()
+        except Exception as exc:
+            record.update(status='void', reason=f'CSV writer: {exc}')
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        record.update(samples=writer.rows, run_seconds=times[-1] if times else 0.,
+            mean_dt_s=statistics.fmean(gaps) if gaps else None,
+            max_dt_s=max(gaps) if gaps else None, writer_diagnostics=writer.report())
+    return record
+
+
+def next_output(directory, stamp, kp, kd):
+    for number in range(1, 100):
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-r{number:02d}.csv'
+        sidecar = Path(str(path) + '.json')
+        if not path.exists() and not sidecar.exists():
+            return path
+    raise ValueError('no free output name')
+
+
+def read_voltage(input_fn=input):
+    raw = input_fn('Battery voltage measured just now [V]: ').strip()
+    try:
+        vbat = float(raw)
+    except ValueError:
+        raise ValueError(f'invalid voltage {raw!r}')
+    if not vbat > 0:
+        raise ValueError('voltage must be positive')
+    return vbat
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--kp', type=float, required=True,
+                        help=f'duty per deg, 0 < kp <= {limits.BALANCE_MAX_KP}')
+    parser.add_argument('--kd', type=float, required=True,
+                        help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
+    parser.add_argument('--seconds', type=float, default=limits.BALANCE_MAX_SECONDS,
+                        help=f'run time, at most {limits.BALANCE_MAX_SECONDS:g} s')
+    args = parser.parse_args()
+    try:
+        kp, kd = validate_gains(args.kp, args.kd)
+        if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
+            raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
+        bias = load_gyro_bias(ROOT / 'config/imu_gyro_bias.json')
+        body = load_body_pitch(ROOT / 'config/imu_body_pitch_preview.json')
+        wiring = load_gpio_config(ROOT / 'config/mdd3a_gpio.json')
+        target_deg, tau_s = reference()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.error(str(exc))
+    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
+    print(f'Stops on tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
+          f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
+    print('Floor, fall restraint attached, 2 m clear, power cutoff within reach, pigpiod active.')
+    try:
+        vbat = read_voltage()
+    except ValueError as exc:
+        print(f'CANCELLED: {exc}')
+        return 1
+    if input(f'Type {TOKEN} to run once: ') != TOKEN:
+        print('CANCELLED: no devices opened')
+        return 1
+    stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
+    directory = ROOT / 'logs/balance'
+    directory.mkdir(parents=True, exist_ok=True)
+    output = next_output(directory, stamp, kp, kd)
+    sidecar = Path(str(output) + '.json')
+    record = dict(started_at=datetime.now().astimezone().isoformat())
+    try:
+        from smbus2 import SMBus
+        from src.sensing.mpu6050 import MPU6050
+        record['code_base_commit'] = subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        record['code_working_tree_modified'] = bool(subprocess.check_output(
+            ['git', 'status', '--porcelain', '--', 'hw', 'src', 'config', 'tools'],
+            cwd=ROOT, text=True).strip())
+        with output.open('x', newline='') as stream, sidecar.open('x') as meta:
+            json.dump(record, meta, indent=2)
+            meta.flush()
+            try:
+                with SMBus(1) as bus:
+                    run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd,
+                        target_deg=target_deg, tau_s=tau_s, vbat=vbat, max_seconds=args.seconds,
+                        driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,
+                                                         ground_balance=True),
+                        notify=lambda text: print(text, flush=True), metadata=record)
+            except Exception as exc:
+                record.update(status='void', reason=f'{type(exc).__name__}: {exc}')
+            meta.seek(0)
+            json.dump(record, meta, indent=2, allow_nan=False)
+            meta.write('\n')
+            meta.truncate()
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f'VOID: {exc}', file=sys.stderr)
+        return 1
+    print(f"{record['status'].upper()}: {record['reason']}")
+    print(f"log={output.relative_to(ROOT)} samples={record.get('samples', 0)} "
+          f"ticks={record.get('control_ticks', 0)} nonzero={record.get('nonzero_commands', 0)} "
+          f"run_s={record.get('run_seconds', 0):.2f}")
+    print('Report what you saw: did it stand, which way did it fall, did the wheels stop.')
+    return 0 if record['status'] in ('stopped_tilt', 'stopped_time', 'stopped_by_student') else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

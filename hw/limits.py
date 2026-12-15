@@ -29,8 +29,10 @@ MOTOR_GROUND_BALANCE_DISTURBANCE_MARGIN_S = 0.50
 # (tools/run_balance.py). Run-time and gain ceilings only; the duty cap stays
 # MOTOR_GROUND_BALANCE_MAX_DUTY and the tilt stop stays MOTOR_TEST_MAX_TILT_DEG.
 BALANCE_MAX_SECONDS = 30.0
-BALANCE_MAX_KP = 0.05
-BALANCE_MAX_KD = 0.01
+# 2026-12-15 13:04 student-approved raise for gain exploration: Kp 0.05 -> 0.20,
+# Kd 0.01 -> 0.03. Output stays bounded by MOTOR_GROUND_BALANCE_MAX_DUTY.
+BALANCE_MAX_KP = 0.20
+BALANCE_MAX_KD = 0.03
 # Student-approved 2026-12-15 09:39: ground-balance duty cap raised 0.60 -> 0.80
 # above. Minimum moving duty 0.50 is a student-provided value, not yet measured.
 # Outside the deadband a nonzero PD request becomes sign(u) * (min + |u|).
@@ -41,11 +43,13 @@ BALANCE_MIN_DUTY = 0.50
 BALANCE_DEADBAND_DEG = 0.5
 # Student-approved 2026-12-15 10:12: complementary filter time constant for the
 # balance loop is chosen per run (--tau) in [0.1, BALANCE_MAX_TAU_S] seconds.
-BALANCE_MAX_TAU_S = 1.0
+# 2026-12-15 13:04 student-approved raise: tau ceiling 1.0 -> 3.0 s.
+BALANCE_MAX_TAU_S = 3.0
 # Student-approved 2026-12-15 10:47: optional integral term for the balance loop.
 # Ki ceiling, and the integral's duty contribution is clamped to +-BALANCE_MAX_I_DUTY.
-BALANCE_MAX_KI = 0.05
-BALANCE_MAX_I_DUTY = 0.10
+# 2026-12-15 13:04 student-approved raise: Ki 0.05 -> 0.20, integral share 0.10 -> 0.30.
+BALANCE_MAX_KI = 0.20
+BALANCE_MAX_I_DUTY = 0.30
 # Student-approved 2026-12-15 11:03: the balance loop may run at 30 or 50 Hz
 # (--rate). The motor driver's finite wave window and deadline follow the rate
 # (1.5 periods: 50 ms at 30 Hz, 30 ms at 50 Hz). The IMU stays at 100 Hz.
@@ -54,7 +58,8 @@ BALANCE_MAX_RATE_HZ = 50.0
 # Student-approved 2026-12-15 11:51: the balance target may be shifted from the
 # supported-pose reference (+4.089 deg) by --target-offset within +-this value.
 # The start gate and the tilt stop are centred on the shifted target.
-BALANCE_MAX_TARGET_OFFSET_DEG = 2.0
+# 2026-12-15 13:04 student-approved raise: target offset +-2.0 -> +-3.0 deg.
+BALANCE_MAX_TARGET_OFFSET_DEG = 3.0
 # Student-approved 2026-12-15 12:13: optional accelerometer magnitude gate for
 # the balance loop (--accel-gate). When | |a| - 1 g | exceeds the gate the
 # complementary filter skips the accelerometer correction for that sample.

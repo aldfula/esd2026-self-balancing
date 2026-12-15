@@ -461,6 +461,26 @@ class RunBalanceTests(unittest.TestCase):
         self.assertEqual(record['stop_tilt_deg'], 30.)
         self.assert_stopped(pi, drivers)
 
+    def test_raised_gain_ceilings_and_unchanged_output_limits(self):
+        self.assertEqual((limits.BALANCE_MAX_KP, limits.BALANCE_MAX_KD, limits.BALANCE_MAX_KI,
+                          limits.BALANCE_MAX_I_DUTY, limits.BALANCE_MAX_TAU_S,
+                          limits.BALANCE_MAX_TARGET_OFFSET_DEG), (.20, .03, .20, .30, 3., 3.))
+        self.assertEqual((limits.MOTOR_GROUND_BALANCE_MAX_DUTY, limits.BALANCE_STOP_TILT_DEG,
+                          limits.MAX_TILT_DEG, limits.MOTOR_TEST_START_TILT_DEG), (.80, 30., 35., 5.))
+        self.assertEqual(balance.validate_gains(.20, .03), (.20, .03))
+        self.assertEqual(balance.validate_ki(.20), .20)
+        self.assertEqual(balance.validate_tau(3.), 3.)
+        self.assertEqual(balance.validate_target_offset(-3.), -3.)
+        stream = io.StringIO()
+        record, pi, drivers = self.run_loop(lambda i: (self.target, 0.) if i == 0 else (self.target+3, 0.),
+                                            kp=.20, kd=.03, ki=.20, seconds=1., stream=stream,
+                                            min_duty=.2, tau=3., rate=50.)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        duties = [abs(float(r['u_l'])) for r in self.rows(stream)]
+        self.assertAlmostEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+        self.assertLessEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+        self.assert_stopped(pi, drivers)
+
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),
                                             seconds=.5)

@@ -53,8 +53,10 @@ BALANCE_MAX_I_DUTY = 0.30
 # Student-approved 2026-12-15 11:03: the balance loop may run at 30 or 50 Hz
 # (--rate). The motor driver's finite wave window and deadline follow the rate
 # (1.5 periods: 50 ms at 30 Hz, 30 ms at 50 Hz). The IMU stays at 100 Hz.
-BALANCE_RATES_HZ = (30.0, 50.0)
-BALANCE_MAX_RATE_HZ = 50.0
+BALANCE_RATES_HZ = (30.0, 50.0, 100.0)
+BALANCE_MAX_RATE_HZ = 100.0
+# 2026-12-15 14:06 student-approved: 100 Hz added (wave window 15 ms). In 100 Hz
+# mode the balance loop sets the IMU to 200 Hz (SMPLRT_DIV=4); other tools keep 100 Hz.
 # Student-approved 2026-12-15 11:51: the balance target may be shifted from the
 # supported-pose reference (+4.089 deg) by --target-offset within +-this value.
 # The start gate and the tilt stop are centred on the shifted target.

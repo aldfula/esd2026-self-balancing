@@ -168,6 +168,11 @@ def scheduled_d_extra(error_deg, gyro_dps, kd, kd_far, knee):
     return weight * (kd_far - kd) * finite_number(gyro_dps, 'gyro_dps')
 
 
+def sensor_divider(rate_hz):
+    """IMU SMPLRT_DIV for a loop rate: at least two fresh samples per control tick."""
+    return 4 if validate_loop_rate(rate_hz) > 50 else 9
+
+
 MIN_TAU_S = 0.1  # the validated ground PD reference value
 
 
@@ -247,7 +252,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         kp_far_duty_per_deg=kp_far, kp_knee_deg=kp_knee_deg, kd_far_duty_per_dps=kd_far,
         kd_far_ramp_deg=limits.BALANCE_KD_FAR_RAMP_DEG,
         i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
-        rate_hz=rate_hz, sensor_rate_hz=100., max_seconds=seconds, stop_tilt_deg=stop_tilt,
+        rate_hz=rate_hz, sensor_rate_hz=1000. / (1 + sensor_divider(rate_hz)),
+        sensor_smplrt_div=sensor_divider(rate_hz), max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
         min_duty=min_duty, min_duty_ceiling=limits.BALANCE_MIN_DUTY,
         min_duty_source='student_selected_per_run_unmeasured',
@@ -273,6 +279,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     try:
         driver = driver_factory()
         record['registers_start'] = sensor.configure(sleep=sleep)
+        applied_div = record['registers_start'].get('SMPLRT_DIV')
+        if applied_div is not None and applied_div != sensor_divider(rate_hz):
+            raise ValueError(f'IMU SMPLRT_DIV {applied_div} does not match the {rate_hz:g} Hz loop')
         for remaining in range(countdown_seconds, 0, -1):
             notify(f'READY_IN: {remaining}  (hold the body upright)')
             sleep(1.)
@@ -487,7 +496,7 @@ def main():
             meta.flush()
             try:
                 with SMBus(1) as bus:
-                    run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
+                    run_balance(MPU6050(bus, smplrt_div=sensor_divider(rate_hz)), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
                         rate_hz=rate_hz, target_offset_deg=offset, accel_gate_g=gate, kv=kv, v_tau_s=v_tau,
                         kp_far=kp_far, kp_knee_deg=knee, kd_far=kd_far,
                         target_deg=reference_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,

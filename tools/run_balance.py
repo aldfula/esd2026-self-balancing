@@ -191,20 +191,32 @@ def validate_min_duty(value):
     return value
 
 
-def compensate(u_request, kp, min_duty=limits.BALANCE_MIN_DUTY):
+def validate_min_ramp(value):
+    value = finite_number(value, 'min_ramp')
+    if not 0 <= value <= limits.BALANCE_MAX_MIN_RAMP:
+        raise ValueError(f'min_ramp must be in [0, {limits.BALANCE_MAX_MIN_RAMP}], got {value}')
+    return value
+
+
+def compensate(u_request, kp, min_duty=limits.BALANCE_MIN_DUTY, min_ramp=0.):
     """Deadband on the PD request, then a minimum moving duty under it.
 
     The deadband is the request a pure Kp * BALANCE_DEADBAND_DEG tilt would make,
     so a fast rotation through upright (large D term) still drives the wheels.
+    With min_ramp > 0 the minimum duty is added gradually over min_ramp of extra
+    request beyond the deadband instead of as a step.
     """
     u = finite_number(u_request, 'u_request')
     kp = finite_number(kp, 'kp')
     low, cap = validate_min_duty(min_duty), limits.MOTOR_GROUND_BALANCE_MAX_DUTY
     if not 0 <= low < cap <= 1 or limits.BALANCE_DEADBAND_DEG < 0 or kp <= 0:
         raise ValueError('invalid balance duty constants')
-    if abs(u) < kp * limits.BALANCE_DEADBAND_DEG or u == 0:
+    band = kp * limits.BALANCE_DEADBAND_DEG
+    if abs(u) < band or u == 0:
         return 0.
-    return math.copysign(min(low + abs(u), cap), u)
+    ramp = validate_min_ramp(min_ramp)
+    weight = 1. if ramp == 0 else min((abs(u) - band) / ramp, 1.)
+    return math.copysign(min(low * weight + abs(u), cap), u)
 
 
 def reference():
@@ -215,7 +227,7 @@ def reference():
 
 def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty, ki=0.,
                 rate_hz=SAMPLE_RATE_HZ, target_offset_deg=0., accel_gate_g=0., kv=0., v_tau_s=.3,
-                kp_far=0., kp_knee_deg=2., kd_far=0.,
+                kp_far=0., kp_knee_deg=2., kd_far=0., min_ramp=0.,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -233,6 +245,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     kv, v_tau_s = validate_speed_feedback(kv, v_tau_s)
     kp_far, kp_knee_deg = validate_gain_schedule(kp, kp_far, kp_knee_deg)
     kd_far = validate_kd_far(kd, kd_far)
+    min_ramp = validate_min_ramp(min_ramp)
     target_deg = reference_deg + target_offset_deg
     if finite_number(vbat, 'vbat') <= 0:
         raise ValueError('positive manual pre-run voltage required')
@@ -251,7 +264,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         accel_gate_g=accel_gate_g, accel_gated_ticks=0, kv_deg_per_duty=kv, v_tau_s=v_tau_s,
         speed_tilt_cap_deg=limits.BALANCE_MAX_SPEED_TILT_DEG, v_source='applied_duty_low_pass_no_encoder',
         kp_far_duty_per_deg=kp_far, kp_knee_deg=kp_knee_deg, kd_far_duty_per_dps=kd_far,
-        kd_far_ramp_deg=limits.BALANCE_KD_FAR_RAMP_DEG,
+        kd_far_ramp_deg=limits.BALANCE_KD_FAR_RAMP_DEG, min_ramp=min_ramp,
         i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=rate_hz, sensor_rate_hz=1000. / (1 + sensor_divider(rate_hz)),
         sensor_smplrt_div=sensor_divider(rate_hz), max_seconds=seconds, stop_tilt_deg=stop_tilt,
@@ -342,7 +355,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                 row['d_extra'] = d_extra
                 i_term = integrate(i_term, ki, filtered - control_target, row['dt_s'])
                 terms = dict(terms, i_term=i_term, u_request=terms['u_request'] + i_term)
-                command = compensate(terms['u_request'], kp, min_duty)
+                command = compensate(terms['u_request'], kp, min_duty, min_ramp)
                 state = driver.update(command, command, sample['theta_deg'],
                                       sample_time_s=acquired, sensor_ok=True)
                 q = tuple(finite_number(x, 'quantized command') for x in state['last_quantized'])
@@ -386,9 +399,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
 
 
 def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ, offset=0.,
-                gate=0., kv=0., kp_far=0., kd_far=0.):
+                gate=0., kv=0., kp_far=0., kd_far=0., min_ramp=0.):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-gate{gate:g}-kv{kv:g}-kf{kp_far:g}-kdf{kd_far:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-gate{gate:g}-kv{kv:g}-kf{kp_far:g}-kdf{kd_far:g}-mr{min_ramp:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -409,12 +422,12 @@ def read_voltage(input_fn=input):
 PRESETS = {
     # Best exploratory run of 2026-12-15 (1408: 20.3 s to 10 deg, n = 1, not confirmed).
     'best': dict(kp=.03, kd=.001, ki=.02, min_duty=.15, tau=1., kp_far=.15, kp_knee=2., kd_far=.003,
-                 kv=2., v_tau=.3, accel_gate=0., target_offset=.25, rate=50., seconds=600.),
+                 kv=2., v_tau=.3, accel_gate=0., target_offset=.25, rate=50., seconds=600., min_ramp=0.),
 }
 TUNING = ('kp', 'kd', 'ki', 'min_duty', 'tau', 'kp_far', 'kp_knee', 'kd_far', 'kv', 'v_tau',
-          'accel_gate', 'target_offset', 'rate', 'seconds')
+          'accel_gate', 'target_offset', 'rate', 'seconds', 'min_ramp')
 DEFAULTS = dict(ki=0., kp_far=0., kp_knee=2., kd_far=0., kv=0., v_tau=.3, accel_gate=0.,
-                target_offset=0., rate=SAMPLE_RATE_HZ, seconds=limits.BALANCE_MAX_SECONDS)
+                target_offset=0., rate=SAMPLE_RATE_HZ, seconds=limits.BALANCE_MAX_SECONDS, min_ramp=0.)
 
 
 def build_parser():
@@ -431,6 +444,9 @@ def build_parser():
     parser.add_argument('--kd', type=float, help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
     parser.add_argument('--min-duty', type=float,
                         help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
+    parser.add_argument('--min-ramp', type=float,
+                        help=f'add the minimum duty gradually over this much request beyond the deadband, '
+                             f'0 = step (default), at most {limits.BALANCE_MAX_MIN_RAMP}')
     parser.add_argument('--tau', type=float,
                         help=f'complementary filter time constant [s], {MIN_TAU_S} <= tau <= {limits.BALANCE_MAX_TAU_S}')
     parser.add_argument('--kp-far', type=float,
@@ -480,7 +496,8 @@ def resolve_settings(args):
                 min_duty=validate_min_duty(raw['min_duty']), tau_s=validate_tau(raw['tau']),
                 kp_far=kp_far, knee=knee, kd_far=validate_kd_far(kd, raw['kd_far']), kv=kv, v_tau=v_tau,
                 gate=validate_accel_gate(raw['accel_gate']), offset=validate_target_offset(raw['target_offset']),
-                rate_hz=validate_loop_rate(raw['rate']), seconds=seconds)
+                rate_hz=validate_loop_rate(raw['rate']), seconds=seconds,
+                min_ramp=validate_min_ramp(raw['min_ramp']))
 
 
 def main():
@@ -503,7 +520,7 @@ def main():
           f"knee={c['knee']:g} deg")
     print(f"Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = "
           f"{c['kp']*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise "
-          f"{c['min_duty']:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.")
+          f"{c['min_duty']:.0%} + |PD| (min ramp {c['min_ramp']:g}), cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.")
     print(f"Stops on filtered tilt beyond +-{limits.BALANCE_STOP_TILT_DEG:g} deg, Ctrl+C, "
           f"or {c['seconds']:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.")
     if args.no_log:
@@ -524,7 +541,7 @@ def main():
         directory = ROOT / 'logs/balance'
         directory.mkdir(parents=True, exist_ok=True)
         output = next_output(directory, stamp, c['kp'], c['kd'], c['min_duty'], c['tau_s'], c['ki'],
-                             c['rate_hz'], c['offset'], c['gate'], c['kv'], c['kp_far'], c['kd_far'])
+                             c['rate_hz'], c['offset'], c['gate'], c['kv'], c['kp_far'], c['kd_far'], c['min_ramp'])
         sidecar = Path(str(output) + '.json')
     try:
         from smbus2 import SMBus
@@ -545,7 +562,7 @@ def main():
                     run_balance(MPU6050(bus, smplrt_div=sensor_divider(c['rate_hz'])), stream, bias=bias, body=body,
                         kp=c['kp'], kd=c['kd'], ki=c['ki'], rate_hz=c['rate_hz'], target_offset_deg=c['offset'],
                         accel_gate_g=c['gate'], kv=c['kv'], v_tau_s=c['v_tau'], kp_far=c['kp_far'],
-                        kp_knee_deg=c['knee'], kd_far=c['kd_far'], target_deg=reference_deg, tau_s=c['tau_s'],
+                        kp_knee_deg=c['knee'], kd_far=c['kd_far'], min_ramp=c['min_ramp'], target_deg=reference_deg, tau_s=c['tau_s'],
                         vbat=vbat, min_duty=c['min_duty'], max_seconds=c['seconds'],
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,
                                                          ground_balance=True, rate_hz=c['rate_hz']),

@@ -84,7 +84,7 @@ class RunBalanceTests(unittest.TestCase):
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
                  min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0., gate=0., kv=0.,
-                 v_tau=.3, kp_far=0., knee=2., kd_far=0., sensor_div='auto'):
+                 v_tau=.3, kp_far=0., knee=2., kd_far=0., sensor_div='auto', min_ramp=0.):
         clock = Clock()
         pi = FakePi(clock)
         div = balance.sensor_divider(rate) if sensor_div == 'auto' else sensor_div
@@ -104,7 +104,7 @@ class RunBalanceTests(unittest.TestCase):
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
             min_duty=min_duty, ki=ki, rate_hz=rate, target_offset_deg=offset, accel_gate_g=gate,
-            kv=kv, v_tau_s=v_tau, kp_far=kp_far, kp_knee_deg=knee, kd_far=kd_far,
+            kv=kv, v_tau_s=v_tau, kp_far=kp_far, kp_knee_deg=knee, kd_far=kd_far, min_ramp=min_ramp,
             driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
@@ -694,6 +694,41 @@ class RunBalanceTests(unittest.TestCase):
         self.assertGreater(record['control_ticks'], 1100)
         self.assertGreater(record['max_abs_rel_deg'], limits.BALANCE_STOP_TILT_DEG)
         self.assert_stopped(pi, drivers)
+
+    def test_min_ramp_zero_is_the_original_step(self):
+        for u in (.016, .02, .05, .3, -.04, .9):
+            self.assertEqual(balance.compensate(u, .03, .15, 0.), balance.compensate(u, .03, .15))
+
+    def test_min_ramp_adds_minimum_duty_gradually(self):
+        band, low, ramp = .03 * limits.BALANCE_DEADBAND_DEG, .15, .035
+        just_above = balance.compensate(band + .001, .03, low, ramp)
+        self.assertLess(just_above, .03)
+        self.assertGreater(just_above, band)
+        self.assertAlmostEqual(balance.compensate(band + ramp / 2, .03, low, ramp), low / 2 + band + ramp / 2)
+        self.assertAlmostEqual(balance.compensate(band + ramp, .03, low, ramp), low + band + ramp)
+        self.assertAlmostEqual(balance.compensate(.3, .03, low, ramp), low + .3)
+        self.assertAlmostEqual(balance.compensate(-(band + ramp / 2), .03, low, ramp), -(low / 2 + band + ramp / 2))
+        values = [balance.compensate(band + k * .001, .03, low, ramp) for k in range(1, 80)]
+        self.assertTrue(all(b > a for a, b in zip(values, values[1:])))
+        self.assertEqual(balance.compensate(.9, .03, low, ramp), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+
+    def test_min_ramp_is_logged_and_bounded(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target+.8, 0.), kp=.03, kd=.001, seconds=.3, stream=stream,
+                                     min_duty=.15, tau=.1, rate=50., min_ramp=.035)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['min_ramp'], .035)
+        duty = float(self.rows(stream)[-1]['u_l'])
+        self.assertGreater(duty, 0)
+        self.assertLess(duty, .15)
+        called = []
+        for bad in (-.01, limits.BALANCE_MAX_MIN_RAMP + .01, float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    target_deg=self.target, tau_s=1., vbat=11.5, min_duty=.15, rate_hz=50., min_ramp=bad,
+                    driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
+        self.assertEqual(self.parse('--preset', 'best')['min_ramp'], 0.)
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

@@ -1,0 +1,1981 @@
+{
+  "started_at": "2026-12-15T09:32:00.199737+09:00",
+  "code_base_commit": "662e08bc4f440bdf0fffc761d3166447c7614906",
+  "code_working_tree_modified": false,
+  "schema": "balance-continuous-v1",
+  "status": "stopped_tilt",
+  "reason": "tilt -9.58 deg beyond +-10 deg",
+  "balance_validated": false,
+  "kp_duty_per_deg": 0.015,
+  "kd_duty_per_dps": 0.002,
+  "target_deg": 4.089,
+  "tau_s": 0.1,
+  "rate_hz": 30.0,
+  "max_seconds": 30.0,
+  "stop_tilt_deg": 10.0,
+  "start_tilt_deg": 5.0,
+  "duty_cap": 0.6,
+  "final_tilt_cutoff_deg": 35.0,
+  "vbat": 11.34,
+  "vbat_source": "manual_pre_run",
+  "gyro_bias": {
+    "schema": "mpu6050-gyro-bias-v1",
+    "axis_frame": "sensor",
+    "units": "deg/s",
+    "operation": "g_corrected = g - b",
+    "bias_dps": {
+      "x": -1.211645,
+      "y": 1.445355,
+      "z": -2.215295
+    },
+    "evidence": {
+      "source_log": "logs/imu-upright-static-2026-11-30-r02.csv",
+      "validation_record": "logs/experiments/2026-12-02-imu-gyro-bias-candidate-validation-resume.md",
+      "adoption_commit": "9db3684599602782c1ddd4c9acc62fec9e283883",
+      "scope": "Adopted for the same replacement MPU6050, unchanged mounting, raised structure and restrained upright stationary posture under maintained power; validation pre-run pack voltage 11.03-11.06 V. source_log is the first estimation run; all three 2026-11-30 upright r02/r03/r04 source paths and the estimation method are preserved in config/imu_gyro_bias_candidate_2026-12-01.json. Cold-start behavior, other conditions, body axes and upright offset remain unvalidated."
+    }
+  },
+  "body_pitch": {
+    "schema": "mpu6050-body-pitch-preview-v1",
+    "angle_units": "deg",
+    "rate_units": "deg/s",
+    "positive_direction": "forward",
+    "angle_source": "accelerometer_unfiltered",
+    "intended_use": "motor_disconnected_preview_only",
+    "up_reference_sensor": {
+      "x": 0.1344791428144995,
+      "y": -0.03692251756373577,
+      "z": 0.9902283008703765
+    },
+    "pitch_axis_sensor": {
+      "x": 0.011744841404850784,
+      "y": 0.9992947647517172,
+      "z": 0.0356655553746903
+    },
+    "gyro_bias_dps": {
+      "x": -1.211645,
+      "y": 1.445355,
+      "z": -2.215295
+    },
+    "evidence": {
+      "source_logs": [
+        "logs/imu-body-reference-2026-12-12-upright.csv",
+        "logs/imu-body-reference-2026-12-12-forward.csv",
+        "logs/imu-body-reference-2026-12-12-backward.csv"
+      ],
+      "motion_log": "logs/imu-body-forward-motion-2026-12-12-r01.csv",
+      "measurement_commit": "f310adb0697d5dba6d7fa7a7b81d069347003de3",
+      "motion_commit": "8a998395beb6e37e6977cb0b2d4828aaa0f12981",
+      "zero_reference": "Student eyeballed the body upright relative to the wheel/motor axle and designated sensor +X as forward. This is a provisional user reference, not precision vertical or a measured balance point.",
+      "scope": "Same MPU6050 and mounting as the three stationary reference poses and manual forward/return trial. Unit up vector comes from the upright mean acceleration; the pitch axis is the normalized sum of normalized forward-cross-upright and upright-cross-backward axes. Forward-positive sign was checked in one manual motion scout. Student approved this provisional zero and axis for motor-disconnected preview. No accelerometer scale/offset calibration, filtering, control-ready estimate, precise absolute angle, or balancing performance has been validated."
+    }
+  },
+  "control_ticks": 402,
+  "nonzero_commands": 378,
+  "i2c_err": 0,
+  "stop_t": 3859.46032264,
+  "stop_errors": [],
+  "registers_start": {
+    "PWR_MGMT_1": 1,
+    "PWR_MGMT_2": 0,
+    "SMPLRT_DIV": 9,
+    "CONFIG": 5,
+    "GYRO_CONFIG": 0,
+    "ACCEL_CONFIG": 0,
+    "FIFO_EN": 0,
+    "USER_CTRL": 0,
+    "INT_PIN_CFG": 0,
+    "INT_ENABLE": 1,
+    "WHO_AM_I": 104
+  },
+  "start_rel_deg": -0.9232519220677515,
+  "driver_end": {
+    "backend": "pigpio_one_shot_wave",
+    "config": {
+      "schema": "mdd3a-pigpio-wave-v1",
+      "mode": "student_supervised_only",
+      "pin_numbering": "BCM",
+      "channels": {
+        "m1": {
+          "a_bcm": 27,
+          "b_bcm": 17,
+          "student_label": "left_from_front"
+        },
+        "m2": {
+          "a_bcm": 24,
+          "b_bcm": 23,
+          "student_label": "right_from_front"
+        }
+      },
+      "pwm_hz": 1000
+    },
+    "daemon_version": 79,
+    "armed": false,
+    "fault_latched": false,
+    "closed": true,
+    "zero_command_confirmed": true,
+    "last_limited": [
+      0.0,
+      0.0
+    ],
+    "last_quantized": [
+      0.0,
+      0.0
+    ],
+    "wave_window_us": 50000,
+    "robot_forward_verified": false,
+    "control_ready": false,
+    "stop_confirmation_kind": "daemon_command_ack_only",
+    "stop_errors": [],
+    "ground_balance_duty_cap": 0.6
+  },
+  "samples": 403,
+  "run_seconds": 13.403592875999948,
+  "mean_dt_s": 0.033332195360696294,
+  "max_dt_s": 0.03428886100027739,
+  "writer_diagnostics": {
+    "clock": "monotonic_seconds_since_writer_creation",
+    "queue_capacity": 128,
+    "queue_high_water_observed": 2,
+    "history_limit": 128,
+    "recent_enqueues": [
+      {
+        "event": "enqueued",
+        "tick": 275,
+        "t_s": 14.54323112200018,
+        "queue_size_approx": 1,
+        "rows_completed": 275,
+        "last_row_write_wall_s": 0.0003067620000365423,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.507937917000163,
+          "elapsed_s": 0.035293205000016314
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 276,
+        "t_s": 14.576452255999811,
+        "queue_size_approx": 1,
+        "rows_completed": 276,
+        "last_row_write_wall_s": 0.00028072000031897915,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.543673347000095,
+          "elapsed_s": 0.032778908999716805
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 277,
+        "t_s": 14.609794064000198,
+        "queue_size_approx": 1,
+        "rows_completed": 277,
+        "last_row_write_wall_s": 0.00028275099975871854,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.57689099199979,
+          "elapsed_s": 0.03290307200040843
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 278,
+        "t_s": 14.64335279199986,
+        "queue_size_approx": 1,
+        "rows_completed": 278,
+        "last_row_write_wall_s": 0.00028915799975948175,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.610247904000062,
+          "elapsed_s": 0.03310488799979794
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 279,
+        "t_s": 14.676472732000093,
+        "queue_size_approx": 1,
+        "rows_completed": 279,
+        "last_row_write_wall_s": 0.0002819700002874015,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.64379387200006,
+          "elapsed_s": 0.03267886000003273
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 280,
+        "t_s": 14.70750654099993,
+        "queue_size_approx": 1,
+        "rows_completed": 280,
+        "last_row_write_wall_s": 0.0002830120001817704,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.676916885000082,
+          "elapsed_s": 0.03058965599984731
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 281,
+        "t_s": 14.743266553000012,
+        "queue_size_approx": 1,
+        "rows_completed": 281,
+        "last_row_write_wall_s": 0.0002781160001177341,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.70795058900012,
+          "elapsed_s": 0.03531596399989212
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 282,
+        "t_s": 14.776484614999845,
+        "queue_size_approx": 1,
+        "rows_completed": 282,
+        "last_row_write_wall_s": 0.0002963450001516321,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.743719402999886,
+          "elapsed_s": 0.03276521199995841
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 283,
+        "t_s": 14.80982850600003,
+        "queue_size_approx": 1,
+        "rows_completed": 283,
+        "last_row_write_wall_s": 0.0002826469999490655,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.776923455000087,
+          "elapsed_s": 0.03290505099994334
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 284,
+        "t_s": 14.840936374000194,
+        "queue_size_approx": 1,
+        "rows_completed": 284,
+        "last_row_write_wall_s": 0.0002916050002568227,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.810276304000126,
+          "elapsed_s": 0.030660070000067208
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 285,
+        "t_s": 14.876559984999858,
+        "queue_size_approx": 1,
+        "rows_completed": 285,
+        "last_row_write_wall_s": 0.0002747829998952511,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.841406879999795,
+          "elapsed_s": 0.03515310500006308
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 286,
+        "t_s": 14.909829971999898,
+        "queue_size_approx": 1,
+        "rows_completed": 286,
+        "last_row_write_wall_s": 0.0002795230002448079,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.877002209999773,
+          "elapsed_s": 0.032827762000124494
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 287,
+        "t_s": 14.943225372000143,
+        "queue_size_approx": 1,
+        "rows_completed": 287,
+        "last_row_write_wall_s": 0.0002838980003616598,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.91026875999978,
+          "elapsed_s": 0.03295661200036193
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 288,
+        "t_s": 14.976489889999812,
+        "queue_size_approx": 1,
+        "rows_completed": 288,
+        "last_row_write_wall_s": 0.0002878029999919818,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.943669316000069,
+          "elapsed_s": 0.03282057399974292
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 289,
+        "t_s": 15.009784408000087,
+        "queue_size_approx": 1,
+        "rows_completed": 289,
+        "last_row_write_wall_s": 0.0003031669998563302,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 14.97695607300011,
+          "elapsed_s": 0.032828334999976505
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 290,
+        "t_s": 15.0431327780002,
+        "queue_size_approx": 1,
+        "rows_completed": 290,
+        "last_row_write_wall_s": 0.0002890010000555776,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.010228143999939,
+          "elapsed_s": 0.03290463400026056
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 291,
+        "t_s": 15.076525626000148,
+        "queue_size_approx": 1,
+        "rows_completed": 291,
+        "last_row_write_wall_s": 0.0002861889997802791,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.043580889000168,
+          "elapsed_s": 0.032944736999979796
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 292,
+        "t_s": 15.109848163000152,
+        "queue_size_approx": 1,
+        "rows_completed": 292,
+        "last_row_write_wall_s": 0.00028598100016097305,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.0769692570002,
+          "elapsed_s": 0.0328789059999508
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 293,
+        "t_s": 15.140809525999884,
+        "queue_size_approx": 1,
+        "rows_completed": 293,
+        "last_row_write_wall_s": 0.00028582499999174615,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.1103002320001,
+          "elapsed_s": 0.03050929399978486
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 294,
+        "t_s": 15.176533549999931,
+        "queue_size_approx": 1,
+        "rows_completed": 294,
+        "last_row_write_wall_s": 0.0003268649998062756,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.141291853999974,
+          "elapsed_s": 0.0352416959999573
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 295,
+        "t_s": 15.209899574999781,
+        "queue_size_approx": 1,
+        "rows_completed": 295,
+        "last_row_write_wall_s": 0.0005756059999839636,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.177278995000052,
+          "elapsed_s": 0.03262057999972967
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 296,
+        "t_s": 15.240824428999986,
+        "queue_size_approx": 1,
+        "rows_completed": 296,
+        "last_row_write_wall_s": 0.00028405300008671475,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.210341487999813,
+          "elapsed_s": 0.030482941000173014
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 297,
+        "t_s": 15.276484496000194,
+        "queue_size_approx": 1,
+        "rows_completed": 297,
+        "last_row_write_wall_s": 0.00034446800009391154,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.24132769400012,
+          "elapsed_s": 0.035156802000074094
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 298,
+        "t_s": 15.309835939000095,
+        "queue_size_approx": 1,
+        "rows_completed": 298,
+        "last_row_write_wall_s": 0.00027769899998020264,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.276925158999802,
+          "elapsed_s": 0.032910780000293016
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 299,
+        "t_s": 15.3433798760002,
+        "queue_size_approx": 1,
+        "rows_completed": 299,
+        "last_row_write_wall_s": 0.0002900430004046939,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.310282279000148,
+          "elapsed_s": 0.03309759700005088
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 300,
+        "t_s": 15.376461691999793,
+        "queue_size_approx": 1,
+        "rows_completed": 300,
+        "last_row_write_wall_s": 0.0002950429998236359,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.343845538000096,
+          "elapsed_s": 0.03261615399969742
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 301,
+        "t_s": 15.409790635999798,
+        "queue_size_approx": 1,
+        "rows_completed": 301,
+        "last_row_write_wall_s": 0.0002876469998227549,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.376910636000048,
+          "elapsed_s": 0.03287999999975
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 302,
+        "t_s": 15.443145984999774,
+        "queue_size_approx": 1,
+        "rows_completed": 302,
+        "last_row_write_wall_s": 0.0002872820000447973,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.41023431900021,
+          "elapsed_s": 0.03291166599956341
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 303,
+        "t_s": 15.476399774000129,
+        "queue_size_approx": 1,
+        "rows_completed": 303,
+        "last_row_write_wall_s": 0.0002879600001506333,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.44358982499989,
+          "elapsed_s": 0.0328099490002387
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 304,
+        "t_s": 15.509831422999923,
+        "queue_size_approx": 1,
+        "rows_completed": 304,
+        "last_row_write_wall_s": 0.00028712600033031777,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.476846790999844,
+          "elapsed_s": 0.03298463200007973
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 305,
+        "t_s": 15.543200417000207,
+        "queue_size_approx": 1,
+        "rows_completed": 305,
+        "last_row_write_wall_s": 0.0002842099997906189,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.510270471999775,
+          "elapsed_s": 0.03292994500043278
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 306,
+        "t_s": 15.574128082999778,
+        "queue_size_approx": 1,
+        "rows_completed": 306,
+        "last_row_write_wall_s": 0.0002844179998646723,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.543641133000165,
+          "elapsed_s": 0.03048694999961299
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 307,
+        "t_s": 15.60989746999985,
+        "queue_size_approx": 1,
+        "rows_completed": 307,
+        "last_row_write_wall_s": 0.00028644899975915905,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.574570569000116,
+          "elapsed_s": 0.03532690099973479
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 308,
+        "t_s": 15.643165166000017,
+        "queue_size_approx": 1,
+        "rows_completed": 308,
+        "last_row_write_wall_s": 0.00030259499999374384,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.610355684999831,
+          "elapsed_s": 0.03280948100018577
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 309,
+        "t_s": 15.676519784999982,
+        "queue_size_approx": 1,
+        "rows_completed": 309,
+        "last_row_write_wall_s": 0.00028410499999154126,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.643611088999933,
+          "elapsed_s": 0.03290869600004953
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 310,
+        "t_s": 15.709997318000205,
+        "queue_size_approx": 1,
+        "rows_completed": 310,
+        "last_row_write_wall_s": 0.0002878039999814064,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.676963157000046,
+          "elapsed_s": 0.033034161000159656
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 311,
+        "t_s": 15.743161162999968,
+        "queue_size_approx": 1,
+        "rows_completed": 311,
+        "last_row_write_wall_s": 0.0002957719998448738,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.710462563999954,
+          "elapsed_s": 0.03269859900001393
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 312,
+        "t_s": 15.776438596999924,
+        "queue_size_approx": 1,
+        "rows_completed": 312,
+        "last_row_write_wall_s": 0.00028394899982231436,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.743603753000116,
+          "elapsed_s": 0.03283484399980807
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 313,
+        "t_s": 15.809831444999872,
+        "queue_size_approx": 1,
+        "rows_completed": 313,
+        "last_row_write_wall_s": 0.0002985840001201723,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.776897072999873,
+          "elapsed_s": 0.03293437199999971
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 314,
+        "t_s": 15.843176326000048,
+        "queue_size_approx": 1,
+        "rows_completed": 314,
+        "last_row_write_wall_s": 0.00028821999967476586,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.81028366999999,
+          "elapsed_s": 0.032892656000058196
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 315,
+        "t_s": 15.876472821999869,
+        "queue_size_approx": 1,
+        "rows_completed": 315,
+        "last_row_write_wall_s": 0.00029285599975992227,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.843622405000133,
+          "elapsed_s": 0.0328504169997359
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 316,
+        "t_s": 15.90984999300008,
+        "queue_size_approx": 1,
+        "rows_completed": 316,
+        "last_row_write_wall_s": 0.00028384500001266133,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.876916819000144,
+          "elapsed_s": 0.032933173999936116
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 317,
+        "t_s": 15.943188728000223,
+        "queue_size_approx": 1,
+        "rows_completed": 317,
+        "last_row_write_wall_s": 0.0002890529999604041,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.910302322999996,
+          "elapsed_s": 0.03288640500022666
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 318,
+        "t_s": 15.97641340400014,
+        "queue_size_approx": 1,
+        "rows_completed": 318,
+        "last_row_write_wall_s": 0.000286917999801517,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.943619703999957,
+          "elapsed_s": 0.03279370000018389
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 319,
+        "t_s": 16.00984328200002,
+        "queue_size_approx": 1,
+        "rows_completed": 319,
+        "last_row_write_wall_s": 0.00028691800025626435,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 15.976857920999919,
+          "elapsed_s": 0.032985361000100966
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 320,
+        "t_s": 16.043111862999922,
+        "queue_size_approx": 1,
+        "rows_completed": 320,
+        "last_row_write_wall_s": 0.00028676200008703745,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.01029420499981,
+          "elapsed_s": 0.032817658000112715
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 321,
+        "t_s": 16.076418358999945,
+        "queue_size_approx": 1,
+        "rows_completed": 321,
+        "last_row_write_wall_s": 0.0002794700003505568,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.04354507800008,
+          "elapsed_s": 0.03287328099986553
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 322,
+        "t_s": 16.10995250399992,
+        "queue_size_approx": 1,
+        "rows_completed": 322,
+        "last_row_write_wall_s": 0.0002785840001706674,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.076852719999806,
+          "elapsed_s": 0.033099784000114596
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 323,
+        "t_s": 16.14317327400022,
+        "queue_size_approx": 1,
+        "rows_completed": 323,
+        "last_row_write_wall_s": 0.00029446999997162493,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.110419468000146,
+          "elapsed_s": 0.03275380600007338
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 324,
+        "t_s": 16.176524925000194,
+        "queue_size_approx": 1,
+        "rows_completed": 324,
+        "last_row_write_wall_s": 0.0005536290000236477,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.143897260999893,
+          "elapsed_s": 0.03262766400030159
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 325,
+        "t_s": 16.209922615999858,
+        "queue_size_approx": 1,
+        "rows_completed": 325,
+        "last_row_write_wall_s": 0.0002950949997284624,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.176978920999773,
+          "elapsed_s": 0.03294369500008543
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 326,
+        "t_s": 16.24317973899997,
+        "queue_size_approx": 1,
+        "rows_completed": 326,
+        "last_row_write_wall_s": 0.00028853200001321966,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.210378070999923,
+          "elapsed_s": 0.03280166800004736
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 327,
+        "t_s": 16.276466132000223,
+        "queue_size_approx": 1,
+        "rows_completed": 327,
+        "last_row_write_wall_s": 0.0002810850000969367,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.24361920399997,
+          "elapsed_s": 0.03284692800025368
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 328,
+        "t_s": 16.309817417999966,
+        "queue_size_approx": 1,
+        "rows_completed": 328,
+        "last_row_write_wall_s": 0.0002857200001926685,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.276908513999842,
+          "elapsed_s": 0.032908904000123584
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 329,
+        "t_s": 16.34322510899983,
+        "queue_size_approx": 1,
+        "rows_completed": 329,
+        "last_row_write_wall_s": 0.00028040699999110075,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.310260477000156,
+          "elapsed_s": 0.032964631999675476
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 330,
+        "t_s": 16.376485097000113,
+        "queue_size_approx": 1,
+        "rows_completed": 330,
+        "last_row_write_wall_s": 0.00027999100029774127,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.34365962699985,
+          "elapsed_s": 0.0328254700002617
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 331,
+        "t_s": 16.409790967999925,
+        "queue_size_approx": 1,
+        "rows_completed": 331,
+        "last_row_write_wall_s": 0.0002806679999594053,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.376929821999965,
+          "elapsed_s": 0.03286114599995926
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 332,
+        "t_s": 16.443187930000022,
+        "queue_size_approx": 1,
+        "rows_completed": 332,
+        "last_row_write_wall_s": 0.0002901989996644261,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.410237567999957,
+          "elapsed_s": 0.03295036200006507
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 333,
+        "t_s": 16.476414115999887,
+        "queue_size_approx": 1,
+        "rows_completed": 333,
+        "last_row_write_wall_s": 0.00028483500000220374,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.44363557199995,
+          "elapsed_s": 0.03277854399993885
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 334,
+        "t_s": 16.50988482599996,
+        "queue_size_approx": 1,
+        "rows_completed": 334,
+        "last_row_write_wall_s": 0.0002847310001925507,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.476854207000088,
+          "elapsed_s": 0.033030618999873695
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 335,
+        "t_s": 16.5431921039999,
+        "queue_size_approx": 1,
+        "rows_completed": 335,
+        "last_row_write_wall_s": 0.0002793660000861564,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.51032356199994,
+          "elapsed_s": 0.032868541999960144
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 336,
+        "t_s": 16.57643360200018,
+        "queue_size_approx": 1,
+        "rows_completed": 336,
+        "last_row_write_wall_s": 0.0002966569995805912,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.543652922000092,
+          "elapsed_s": 0.03278068000008716
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 337,
+        "t_s": 16.607403088999945,
+        "queue_size_approx": 1,
+        "rows_completed": 337,
+        "last_row_write_wall_s": 0.00028368899984343443,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.576872493999872,
+          "elapsed_s": 0.030530595000072935
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 338,
+        "t_s": 16.640737240999897,
+        "queue_size_approx": 1,
+        "rows_completed": 338,
+        "last_row_write_wall_s": 0.00027900100030819885,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.607833231999848,
+          "elapsed_s": 0.03290400900004897
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 339,
+        "t_s": 16.67649402400002,
+        "queue_size_approx": 1,
+        "rows_completed": 339,
+        "last_row_write_wall_s": 0.0003279590000602184,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.641219309000007,
+          "elapsed_s": 0.03527471500001411
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 340,
+        "t_s": 16.709907704000216,
+        "queue_size_approx": 1,
+        "rows_completed": 340,
+        "last_row_write_wall_s": 0.00028733399994962383,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.676936458,
+          "elapsed_s": 0.032971246000215615
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 341,
+        "t_s": 16.74310378700011,
+        "queue_size_approx": 1,
+        "rows_completed": 341,
+        "last_row_write_wall_s": 0.000289209000129631,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.710358263000217,
+          "elapsed_s": 0.03274552399989261
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 342,
+        "t_s": 16.77645647999998,
+        "queue_size_approx": 1,
+        "rows_completed": 342,
+        "last_row_write_wall_s": 0.00029035600027782493,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.74354991900009,
+          "elapsed_s": 0.032906560999890644
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 343,
+        "t_s": 16.80742367499988,
+        "queue_size_approx": 1,
+        "rows_completed": 343,
+        "last_row_write_wall_s": 0.000282698999853892,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.776893340999777,
+          "elapsed_s": 0.03053033400010463
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 344,
+        "t_s": 16.84315566699979,
+        "queue_size_approx": 1,
+        "rows_completed": 344,
+        "last_row_write_wall_s": 0.0002779599999485072,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.807866213000125,
+          "elapsed_s": 0.035289453999666875
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 345,
+        "t_s": 16.87651794300018,
+        "queue_size_approx": 1,
+        "rows_completed": 345,
+        "last_row_write_wall_s": 0.00028775100008715526,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.84359690300016,
+          "elapsed_s": 0.032921040000019275
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 346,
+        "t_s": 16.909902769999917,
+        "queue_size_approx": 1,
+        "rows_completed": 346,
+        "last_row_write_wall_s": 0.00028754200002367725,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.876962876000107,
+          "elapsed_s": 0.03293989399981001
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 347,
+        "t_s": 16.943122393000067,
+        "queue_size_approx": 1,
+        "rows_completed": 347,
+        "last_row_write_wall_s": 0.0002884280002035666,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.910356714000045,
+          "elapsed_s": 0.03276567900002192
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 348,
+        "t_s": 16.974170836000212,
+        "queue_size_approx": 1,
+        "rows_completed": 348,
+        "last_row_write_wall_s": 0.00028769900018232875,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.943573160000142,
+          "elapsed_s": 0.03059767600007035
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 349,
+        "t_s": 17.007412022000153,
+        "queue_size_approx": 1,
+        "rows_completed": 349,
+        "last_row_write_wall_s": 0.0002781680000225606,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 16.974610457999916,
+          "elapsed_s": 0.032801564000237704
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 350,
+        "t_s": 17.04077403700012,
+        "queue_size_approx": 1,
+        "rows_completed": 350,
+        "last_row_write_wall_s": 0.0002766580000752583,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.007848571000068,
+          "elapsed_s": 0.03292546600005153
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 351,
+        "t_s": 17.074119854999935,
+        "queue_size_approx": 1,
+        "rows_completed": 351,
+        "last_row_write_wall_s": 0.000319676999879448,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.041249751000123,
+          "elapsed_s": 0.03287010399981227
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 352,
+        "t_s": 17.110227355999996,
+        "queue_size_approx": 1,
+        "rows_completed": 352,
+        "last_row_write_wall_s": 0.00027488699970490416,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.074554789000103,
+          "elapsed_s": 0.0356725669998923
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 353,
+        "t_s": 17.143168291000165,
+        "queue_size_approx": 1,
+        "rows_completed": 352,
+        "last_row_write_wall_s": 0.00027488699970490416,
+        "worker": {
+          "operation": "row",
+          "tick": 352,
+          "started_s": 17.11035474800019,
+          "elapsed_s": 0.03281354299997474
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 354,
+        "t_s": 17.17674279899984,
+        "queue_size_approx": 2,
+        "rows_completed": 352,
+        "last_row_write_wall_s": 0.00027488699970490416,
+        "worker": {
+          "operation": "row",
+          "tick": 352,
+          "started_s": 17.11035474800019,
+          "elapsed_s": 0.06638805099964884
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 355,
+        "t_s": 17.210925048999798,
+        "queue_size_approx": 1,
+        "rows_completed": 355,
+        "last_row_write_wall_s": 0.00023665899971092585,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.204072974000155,
+          "elapsed_s": 0.006852074999642355
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 356,
+        "t_s": 17.24313902699987,
+        "queue_size_approx": 1,
+        "rows_completed": 356,
+        "last_row_write_wall_s": 0.0002810840001075121,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.211372743000084,
+          "elapsed_s": 0.03176628399978654
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 357,
+        "t_s": 17.276558853000097,
+        "queue_size_approx": 1,
+        "rows_completed": 357,
+        "last_row_write_wall_s": 0.00029103199995006435,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.24359000300001,
+          "elapsed_s": 0.03296885000008842
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 358,
+        "t_s": 17.309813580000082,
+        "queue_size_approx": 1,
+        "rows_completed": 358,
+        "last_row_write_wall_s": 0.00028582400000232155,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.27700430799996,
+          "elapsed_s": 0.03280927200012229
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 359,
+        "t_s": 17.343132680000053,
+        "queue_size_approx": 1,
+        "rows_completed": 359,
+        "last_row_write_wall_s": 0.0002885849999074708,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.310262992999924,
+          "elapsed_s": 0.03286968700012949
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 360,
+        "t_s": 17.376463602000058,
+        "queue_size_approx": 1,
+        "rows_completed": 360,
+        "last_row_write_wall_s": 0.00028077200022380566,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.343573135000042,
+          "elapsed_s": 0.03289046700001563
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 361,
+        "t_s": 17.409835512999962,
+        "queue_size_approx": 1,
+        "rows_completed": 361,
+        "last_row_write_wall_s": 0.0002780119998533337,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.376902078000057,
+          "elapsed_s": 0.03293343499990442
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 362,
+        "t_s": 17.443166123000083,
+        "queue_size_approx": 1,
+        "rows_completed": 362,
+        "last_row_write_wall_s": 0.000276293999831978,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.410270602999844,
+          "elapsed_s": 0.03289552000023832
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 363,
+        "t_s": 17.47644683899989,
+        "queue_size_approx": 1,
+        "rows_completed": 363,
+        "last_row_write_wall_s": 0.0002792099999169295,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.443598661000124,
+          "elapsed_s": 0.03284817799976736
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 364,
+        "t_s": 17.50983859200005,
+        "queue_size_approx": 1,
+        "rows_completed": 364,
+        "last_row_write_wall_s": 0.00027535600020200945,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.476876356000048,
+          "elapsed_s": 0.03296223600000303
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 365,
+        "t_s": 17.54320831599989,
+        "queue_size_approx": 1,
+        "rows_completed": 365,
+        "last_row_write_wall_s": 0.0002738970001701091,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.510266599999795,
+          "elapsed_s": 0.032941716000095767
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 366,
+        "t_s": 17.576561216999835,
+        "queue_size_approx": 1,
+        "rows_completed": 366,
+        "last_row_write_wall_s": 0.0002739500000643602,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.543636739999783,
+          "elapsed_s": 0.03292447700005141
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 367,
+        "t_s": 17.609826046999842,
+        "queue_size_approx": 1,
+        "rows_completed": 367,
+        "last_row_write_wall_s": 0.00027426199994806666,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.576991775999886,
+          "elapsed_s": 0.03283427099995606
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 368,
+        "t_s": 17.643070826999974,
+        "queue_size_approx": 1,
+        "rows_completed": 368,
+        "last_row_write_wall_s": 0.00028697000016109087,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.61026837700001,
+          "elapsed_s": 0.032802449999962846
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 369,
+        "t_s": 17.676447476999783,
+        "queue_size_approx": 1,
+        "rows_completed": 369,
+        "last_row_write_wall_s": 0.00027868899996974505,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.643504355000005,
+          "elapsed_s": 0.03294312199977867
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 370,
+        "t_s": 17.7074935239998,
+        "queue_size_approx": 1,
+        "rows_completed": 370,
+        "last_row_write_wall_s": 0.0002810850000969367,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.676891161000185,
+          "elapsed_s": 0.03060236299961616
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 371,
+        "t_s": 17.743208692999815,
+        "queue_size_approx": 1,
+        "rows_completed": 371,
+        "last_row_write_wall_s": 0.0003110309999101446,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.70796944599988,
+          "elapsed_s": 0.03523924699993586
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 372,
+        "t_s": 17.776424984000187,
+        "queue_size_approx": 1,
+        "rows_completed": 372,
+        "last_row_write_wall_s": 0.00028452299966374994,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.743651388000217,
+          "elapsed_s": 0.032773595999969984
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 373,
+        "t_s": 17.809835174,
+        "queue_size_approx": 1,
+        "rows_completed": 373,
+        "last_row_write_wall_s": 0.00029275099996084464,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.776875334000124,
+          "elapsed_s": 0.03295983999987584
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 374,
+        "t_s": 17.84310531700021,
+        "queue_size_approx": 1,
+        "rows_completed": 374,
+        "last_row_write_wall_s": 0.0002878559998862329,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.8102794309998,
+          "elapsed_s": 0.03282588600040981
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 375,
+        "t_s": 17.876399209999818,
+        "queue_size_approx": 1,
+        "rows_completed": 375,
+        "last_row_write_wall_s": 0.0002792620002765034,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.843539990999943,
+          "elapsed_s": 0.03285921899987443
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 376,
+        "t_s": 17.907563845999903,
+        "queue_size_approx": 1,
+        "rows_completed": 376,
+        "last_row_write_wall_s": 0.00027504399986355565,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.87682669600008,
+          "elapsed_s": 0.030737149999822577
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 377,
+        "t_s": 17.94312141699993,
+        "queue_size_approx": 1,
+        "rows_completed": 377,
+        "last_row_write_wall_s": 0.0003078550003010605,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.908033311000054,
+          "elapsed_s": 0.03508810599987555
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 378,
+        "t_s": 17.976409788000183,
+        "queue_size_approx": 1,
+        "rows_completed": 378,
+        "last_row_write_wall_s": 0.00027785600013885414,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.943561299000066,
+          "elapsed_s": 0.03284848900011639
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 379,
+        "t_s": 18.009893778999867,
+        "queue_size_approx": 1,
+        "rows_completed": 379,
+        "last_row_write_wall_s": 0.0002775950001705496,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 17.976843889000065,
+          "elapsed_s": 0.03304988999980196
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 380,
+        "t_s": 18.043150952999895,
+        "queue_size_approx": 1,
+        "rows_completed": 380,
+        "last_row_write_wall_s": 0.00027306399988447083,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.01031912999997,
+          "elapsed_s": 0.03283182299992404
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 381,
+        "t_s": 18.076447918000213,
+        "queue_size_approx": 1,
+        "rows_completed": 381,
+        "last_row_write_wall_s": 0.0002843659999598458,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.043587814000148,
+          "elapsed_s": 0.032860104000064894
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 382,
+        "t_s": 18.109977428000093,
+        "queue_size_approx": 1,
+        "rows_completed": 382,
+        "last_row_write_wall_s": 0.0002773350001916697,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.076881862999926,
+          "elapsed_s": 0.03309556500016697
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 383,
+        "t_s": 18.143209602999832,
+        "queue_size_approx": 1,
+        "rows_completed": 383,
+        "last_row_write_wall_s": 0.0005517529998542159,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.11069818599981,
+          "elapsed_s": 0.03251141700002336
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 384,
+        "t_s": 18.176452299000175,
+        "queue_size_approx": 1,
+        "rows_completed": 384,
+        "last_row_write_wall_s": 0.0002870749999601685,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.143658651999885,
+          "elapsed_s": 0.03279364700028964
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 385,
+        "t_s": 18.209818428999824,
+        "queue_size_approx": 1,
+        "rows_completed": 385,
+        "last_row_write_wall_s": 0.0002882200001295132,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.176898638999774,
+          "elapsed_s": 0.03291979000005085
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 386,
+        "t_s": 18.243102164999982,
+        "queue_size_approx": 1,
+        "rows_completed": 386,
+        "last_row_write_wall_s": 0.0002882200001295132,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.210261591999824,
+          "elapsed_s": 0.03284057300015775
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 387,
+        "t_s": 18.276441732999956,
+        "queue_size_approx": 1,
+        "rows_completed": 387,
+        "last_row_write_wall_s": 0.0002750960002231295,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.243535693000013,
+          "elapsed_s": 0.03290603999994346
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 388,
+        "t_s": 18.309958535000078,
+        "queue_size_approx": 1,
+        "rows_completed": 388,
+        "last_row_write_wall_s": 0.0002879069998016348,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.276889219000168,
+          "elapsed_s": 0.03306931599991003
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 389,
+        "t_s": 18.34313774300017,
+        "queue_size_approx": 1,
+        "rows_completed": 389,
+        "last_row_write_wall_s": 0.00028738599985445035,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.310418989000027,
+          "elapsed_s": 0.032718754000143235
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 390,
+        "t_s": 18.37652772599995,
+        "queue_size_approx": 1,
+        "rows_completed": 390,
+        "last_row_write_wall_s": 0.0002897300000768155,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.34359449900012,
+          "elapsed_s": 0.03293322699983037
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 391,
+        "t_s": 18.40990515700014,
+        "queue_size_approx": 1,
+        "rows_completed": 391,
+        "last_row_write_wall_s": 0.0002787410003293189,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.376968389000012,
+          "elapsed_s": 0.032936768000126904
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 392,
+        "t_s": 18.44315852999989,
+        "queue_size_approx": 1,
+        "rows_completed": 392,
+        "last_row_write_wall_s": 0.0002809809998325363,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.41034608000018,
+          "elapsed_s": 0.032812449999710225
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 393,
+        "t_s": 18.476446848999785,
+        "queue_size_approx": 1,
+        "rows_completed": 393,
+        "last_row_write_wall_s": 0.00028592800026672194,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.44360497400021,
+          "elapsed_s": 0.03284187499957625
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 394,
+        "t_s": 18.509833758999775,
+        "queue_size_approx": 1,
+        "rows_completed": 394,
+        "last_row_write_wall_s": 0.00027983500012851437,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.476883971000007,
+          "elapsed_s": 0.03294978799976889
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 395,
+        "t_s": 18.543106350000016,
+        "queue_size_approx": 1,
+        "rows_completed": 395,
+        "last_row_write_wall_s": 0.00027884600012839655,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.510267860000113,
+          "elapsed_s": 0.032838489999903686
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 396,
+        "t_s": 18.576591590000135,
+        "queue_size_approx": 1,
+        "rows_completed": 396,
+        "last_row_write_wall_s": 0.0002819710002768261,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.543548783999995,
+          "elapsed_s": 0.033042806000139535
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 397,
+        "t_s": 18.60989751299985,
+        "queue_size_approx": 1,
+        "rows_completed": 397,
+        "last_row_write_wall_s": 0.0003413950003050559,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.577099021999857,
+          "elapsed_s": 0.0327984909999941
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 398,
+        "t_s": 18.64310495000018,
+        "queue_size_approx": 1,
+        "rows_completed": 398,
+        "last_row_write_wall_s": 0.00028264700040381285,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.61034067599985,
+          "elapsed_s": 0.03276427400032844
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 399,
+        "t_s": 18.676560294999945,
+        "queue_size_approx": 1,
+        "rows_completed": 399,
+        "last_row_write_wall_s": 0.000284053999621392,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.643554935999873,
+          "elapsed_s": 0.03300535900007162
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 400,
+        "t_s": 18.7098917899998,
+        "queue_size_approx": 1,
+        "rows_completed": 400,
+        "last_row_write_wall_s": 0.00027868899996974505,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.67700142700005,
+          "elapsed_s": 0.03289036299975123
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 401,
+        "t_s": 18.743226983000113,
+        "queue_size_approx": 1,
+        "rows_completed": 401,
+        "last_row_write_wall_s": 0.0002923860001828871,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.710348859000078,
+          "elapsed_s": 0.032878124000035314
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 402,
+        "t_s": 18.770422215000053,
+        "queue_size_approx": 1,
+        "rows_completed": 402,
+        "last_row_write_wall_s": 0.0002808240001286322,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 18.743672437999976,
+          "elapsed_s": 0.0267497770000773
+        }
+      }
+    ],
+    "first_fault": null,
+    "writer_error": null,
+    "operation_timings": {
+      "header": {
+        "count": 1,
+        "last_wall_s": 0.00022066999963499256,
+        "max_wall_s": 0.00022066999963499256,
+        "last_thread_cpu_s": 0.00020942699999999999,
+        "max_thread_cpu_s": 0.00020942699999999999,
+        "last_tick": null,
+        "max_wall_tick": null
+      },
+      "row": {
+        "count": 403,
+        "last_wall_s": 0.00022603499974138686,
+        "max_wall_s": 0.09293226199997662,
+        "last_thread_cpu_s": 0.00022072900000000284,
+        "max_thread_cpu_s": 0.000764321999999984,
+        "last_tick": 402,
+        "max_wall_tick": 352
+      },
+      "flush": {
+        "count": 1,
+        "last_wall_s": 0.0002436380000290228,
+        "max_wall_s": 0.0002436380000290228,
+        "last_thread_cpu_s": 0.00023369799999997665,
+        "max_thread_cpu_s": 0.00023369799999997665,
+        "last_tick": null,
+        "max_wall_tick": null
+      }
+    },
+    "final": {
+      "event": "closed",
+      "tick": null,
+      "t_s": 18.774800513000173,
+      "queue_size_approx": 0,
+      "rows_completed": 403,
+      "last_row_write_wall_s": 0.00022603499974138686,
+      "worker": {
+        "operation": "done",
+        "tick": null,
+        "started_s": 18.77385418899985,
+        "elapsed_s": 0.000946324000324239
+      }
+    }
+  }
+}

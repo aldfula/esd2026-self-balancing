@@ -1,0 +1,502 @@
+{
+  "started_at": "2026-12-15T10:09:44.579159+09:00",
+  "code_base_commit": "0678960332e318dfe712915ef6e8fca2d7279a1e",
+  "code_working_tree_modified": false,
+  "schema": "balance-continuous-v1",
+  "status": "stopped_tilt",
+  "reason": "filtered tilt beyond +-10 deg (raw -28.54, filtered -12.43)",
+  "balance_validated": false,
+  "kp_duty_per_deg": 0.015,
+  "kd_duty_per_dps": 0.002,
+  "target_deg": 4.089,
+  "tau_s": 0.1,
+  "rate_hz": 30.0,
+  "max_seconds": 30.0,
+  "stop_tilt_deg": 10.0,
+  "start_tilt_deg": 5.0,
+  "stop_tilt_basis": "filtered_only",
+  "duty_cap": 0.8,
+  "min_duty": 0.3,
+  "min_duty_ceiling": 0.5,
+  "min_duty_source": "student_selected_per_run_unmeasured",
+  "deadband_deg": 0.5,
+  "final_tilt_cutoff_deg": 35.0,
+  "vbat": 11.19,
+  "vbat_source": "manual_pre_run",
+  "gyro_bias": {
+    "schema": "mpu6050-gyro-bias-v1",
+    "axis_frame": "sensor",
+    "units": "deg/s",
+    "operation": "g_corrected = g - b",
+    "bias_dps": {
+      "x": -1.211645,
+      "y": 1.445355,
+      "z": -2.215295
+    },
+    "evidence": {
+      "source_log": "logs/imu-upright-static-2026-11-30-r02.csv",
+      "validation_record": "logs/experiments/2026-12-02-imu-gyro-bias-candidate-validation-resume.md",
+      "adoption_commit": "9db3684599602782c1ddd4c9acc62fec9e283883",
+      "scope": "Adopted for the same replacement MPU6050, unchanged mounting, raised structure and restrained upright stationary posture under maintained power; validation pre-run pack voltage 11.03-11.06 V. source_log is the first estimation run; all three 2026-11-30 upright r02/r03/r04 source paths and the estimation method are preserved in config/imu_gyro_bias_candidate_2026-12-01.json. Cold-start behavior, other conditions, body axes and upright offset remain unvalidated."
+    }
+  },
+  "body_pitch": {
+    "schema": "mpu6050-body-pitch-preview-v1",
+    "angle_units": "deg",
+    "rate_units": "deg/s",
+    "positive_direction": "forward",
+    "angle_source": "accelerometer_unfiltered",
+    "intended_use": "motor_disconnected_preview_only",
+    "up_reference_sensor": {
+      "x": 0.1344791428144995,
+      "y": -0.03692251756373577,
+      "z": 0.9902283008703765
+    },
+    "pitch_axis_sensor": {
+      "x": 0.011744841404850784,
+      "y": 0.9992947647517172,
+      "z": 0.0356655553746903
+    },
+    "gyro_bias_dps": {
+      "x": -1.211645,
+      "y": 1.445355,
+      "z": -2.215295
+    },
+    "evidence": {
+      "source_logs": [
+        "logs/imu-body-reference-2026-12-12-upright.csv",
+        "logs/imu-body-reference-2026-12-12-forward.csv",
+        "logs/imu-body-reference-2026-12-12-backward.csv"
+      ],
+      "motion_log": "logs/imu-body-forward-motion-2026-12-12-r01.csv",
+      "measurement_commit": "f310adb0697d5dba6d7fa7a7b81d069347003de3",
+      "motion_commit": "8a998395beb6e37e6977cb0b2d4828aaa0f12981",
+      "zero_reference": "Student eyeballed the body upright relative to the wheel/motor axle and designated sensor +X as forward. This is a provisional user reference, not precision vertical or a measured balance point.",
+      "scope": "Same MPU6050 and mounting as the three stationary reference poses and manual forward/return trial. Unit up vector comes from the upright mean acceleration; the pitch axis is the normalized sum of normalized forward-cross-upright and upright-cross-backward axes. Forward-positive sign was checked in one manual motion scout. Student approved this provisional zero and axis for motor-disconnected preview. No accelerometer scale/offset calibration, filtering, control-ready estimate, precise absolute angle, or balancing performance has been validated."
+    }
+  },
+  "control_ticks": 21,
+  "nonzero_commands": 19,
+  "i2c_err": 0,
+  "stop_t": 6111.178739205,
+  "stop_errors": [],
+  "registers_start": {
+    "PWR_MGMT_1": 1,
+    "PWR_MGMT_2": 0,
+    "SMPLRT_DIV": 9,
+    "CONFIG": 5,
+    "GYRO_CONFIG": 0,
+    "ACCEL_CONFIG": 0,
+    "FIFO_EN": 0,
+    "USER_CTRL": 0,
+    "INT_PIN_CFG": 0,
+    "INT_ENABLE": 1,
+    "WHO_AM_I": 104
+  },
+  "start_rel_deg": 0.7320307305835065,
+  "driver_end": {
+    "backend": "pigpio_one_shot_wave",
+    "config": {
+      "schema": "mdd3a-pigpio-wave-v1",
+      "mode": "student_supervised_only",
+      "pin_numbering": "BCM",
+      "channels": {
+        "m1": {
+          "a_bcm": 27,
+          "b_bcm": 17,
+          "student_label": "left_from_front"
+        },
+        "m2": {
+          "a_bcm": 24,
+          "b_bcm": 23,
+          "student_label": "right_from_front"
+        }
+      },
+      "pwm_hz": 1000
+    },
+    "daemon_version": 79,
+    "armed": false,
+    "fault_latched": false,
+    "closed": true,
+    "zero_command_confirmed": true,
+    "last_limited": [
+      0.0,
+      0.0
+    ],
+    "last_quantized": [
+      0.0,
+      0.0
+    ],
+    "wave_window_us": 50000,
+    "robot_forward_verified": false,
+    "control_ready": false,
+    "stop_confirmation_kind": "daemon_command_ack_only",
+    "stop_errors": [],
+    "ground_balance_duty_cap": 0.8
+  },
+  "samples": 22,
+  "run_seconds": 0.7039529166659122,
+  "mean_dt_s": 0.03331207271427653,
+  "max_dt_s": 0.033747128999493725,
+  "writer_diagnostics": {
+    "clock": "monotonic_seconds_since_writer_creation",
+    "queue_capacity": 128,
+    "queue_high_water_observed": 1,
+    "history_limit": 128,
+    "recent_enqueues": [
+      {
+        "event": "enqueued",
+        "tick": 0,
+        "t_s": 5.4133287360000395,
+        "queue_size_approx": 1,
+        "rows_completed": 0,
+        "last_row_write_wall_s": 0.0,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 0.0013186529995437013,
+          "elapsed_s": 5.412010083000496
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 1,
+        "t_s": 5.444984425999792,
+        "queue_size_approx": 1,
+        "rows_completed": 1,
+        "last_row_write_wall_s": 0.00041654899996501626,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.413972151000053,
+          "elapsed_s": 0.03101227499973902
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 2,
+        "t_s": 5.479750427999534,
+        "queue_size_approx": 1,
+        "rows_completed": 2,
+        "last_row_write_wall_s": 0.00031191700054478133,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.445528991000174,
+          "elapsed_s": 0.03422143699935987
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 3,
+        "t_s": 5.50919655799953,
+        "queue_size_approx": 1,
+        "rows_completed": 3,
+        "last_row_write_wall_s": 0.0003612380005506566,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.480326553999475,
+          "elapsed_s": 0.028870004000054905
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 4,
+        "t_s": 5.545818538000276,
+        "queue_size_approx": 1,
+        "rows_completed": 4,
+        "last_row_write_wall_s": 0.00037748700015072245,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.509777059000044,
+          "elapsed_s": 0.03604147900023236
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 5,
+        "t_s": 5.579683371999636,
+        "queue_size_approx": 1,
+        "rows_completed": 5,
+        "last_row_write_wall_s": 0.00035759200000029523,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.546384092000153,
+          "elapsed_s": 0.03329927999948268
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 6,
+        "t_s": 5.60914596099974,
+        "queue_size_approx": 1,
+        "rows_completed": 6,
+        "last_row_write_wall_s": 0.00035879000006389106,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.5802502799997455,
+          "elapsed_s": 0.02889568099999451
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 7,
+        "t_s": 5.645737472999826,
+        "queue_size_approx": 1,
+        "rows_completed": 7,
+        "last_row_write_wall_s": 0.0003791529998125043,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.609735576000276,
+          "elapsed_s": 0.03600189699955081
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 8,
+        "t_s": 5.67939043899969,
+        "queue_size_approx": 1,
+        "rows_completed": 8,
+        "last_row_write_wall_s": 0.00033738399997673696,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.6462872459997016,
+          "elapsed_s": 0.033103192999988096
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 9,
+        "t_s": 5.7128303399995275,
+        "queue_size_approx": 1,
+        "rows_completed": 9,
+        "last_row_write_wall_s": 0.0003350409997437964,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.679894068000067,
+          "elapsed_s": 0.03293627199946059
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 10,
+        "t_s": 5.746126027000173,
+        "queue_size_approx": 1,
+        "rows_completed": 10,
+        "last_row_write_wall_s": 0.00034040499940601876,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.713340010000138,
+          "elapsed_s": 0.03278601700003492
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 11,
+        "t_s": 5.779527542999858,
+        "queue_size_approx": 1,
+        "rows_completed": 11,
+        "last_row_write_wall_s": 0.00034056099957524566,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.746632362999662,
+          "elapsed_s": 0.03289518000019598
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 12,
+        "t_s": 5.8126689119999355,
+        "queue_size_approx": 1,
+        "rows_completed": 12,
+        "last_row_write_wall_s": 0.0003371759994479362,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.780032370000299,
+          "elapsed_s": 0.03263654199963639
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 13,
+        "t_s": 5.846055428999534,
+        "queue_size_approx": 1,
+        "rows_completed": 13,
+        "last_row_write_wall_s": 0.0003892049999194569,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.813236027999665,
+          "elapsed_s": 0.032819400999869686
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 14,
+        "t_s": 5.879378147000352,
+        "queue_size_approx": 1,
+        "rows_completed": 14,
+        "last_row_write_wall_s": 0.000328478000483301,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.846552807999615,
+          "elapsed_s": 0.032825339000737586
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 15,
+        "t_s": 5.912704458000007,
+        "queue_size_approx": 1,
+        "rows_completed": 15,
+        "last_row_write_wall_s": 0.00032738500067353016,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.879880733999926,
+          "elapsed_s": 0.03282372400008171
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 16,
+        "t_s": 5.946080609999626,
+        "queue_size_approx": 1,
+        "rows_completed": 16,
+        "last_row_write_wall_s": 0.0003430090000620112,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.91321959600009,
+          "elapsed_s": 0.032861013999536226
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 17,
+        "t_s": 5.979404212999725,
+        "queue_size_approx": 1,
+        "rows_completed": 17,
+        "last_row_write_wall_s": 0.0003336340005262173,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.946590384999581,
+          "elapsed_s": 0.032813828000143985
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 18,
+        "t_s": 6.012750263000271,
+        "queue_size_approx": 1,
+        "rows_completed": 18,
+        "last_row_write_wall_s": 0.00033613400046306197,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 5.979911331000039,
+          "elapsed_s": 0.03283893200023158
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 19,
+        "t_s": 6.046141988000272,
+        "queue_size_approx": 1,
+        "rows_completed": 19,
+        "last_row_write_wall_s": 0.00033764500039978884,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 6.013258005999887,
+          "elapsed_s": 0.032883982000385004
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 20,
+        "t_s": 6.079371947999789,
+        "queue_size_approx": 1,
+        "rows_completed": 20,
+        "last_row_write_wall_s": 0.00033587399957468733,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 6.046649054000227,
+          "elapsed_s": 0.032722893999562075
+        }
+      },
+      {
+        "event": "enqueued",
+        "tick": 21,
+        "t_s": 6.105797920999976,
+        "queue_size_approx": 1,
+        "rows_completed": 21,
+        "last_row_write_wall_s": 0.00034243699974467745,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 6.079882555999575,
+          "elapsed_s": 0.025915365000400925
+        }
+      }
+    ],
+    "first_fault": null,
+    "writer_error": null,
+    "operation_timings": {
+      "header": {
+        "count": 1,
+        "last_wall_s": 0.00024165800004993798,
+        "max_wall_s": 0.00024165800004993798,
+        "last_thread_cpu_s": 0.00023192699999999994,
+        "max_thread_cpu_s": 0.00023192699999999994,
+        "last_tick": null,
+        "max_wall_tick": null
+      },
+      "row": {
+        "count": 22,
+        "last_wall_s": 0.00027056400085712085,
+        "max_wall_s": 0.00041654899996501626,
+        "last_thread_cpu_s": 0.00026468699999999956,
+        "max_thread_cpu_s": 0.0004039060000000001,
+        "last_tick": 21,
+        "max_wall_tick": 0
+      },
+      "flush": {
+        "count": 1,
+        "last_wall_s": 0.0004014450005342951,
+        "max_wall_s": 0.0004014450005342951,
+        "last_thread_cpu_s": 0.0003899999999999997,
+        "max_thread_cpu_s": 0.0003899999999999997,
+        "last_tick": null,
+        "max_wall_tick": null
+      }
+    },
+    "final": {
+      "event": "closed",
+      "tick": null,
+      "t_s": 6.10991382300017,
+      "queue_size_approx": 0,
+      "rows_completed": 22,
+      "last_row_write_wall_s": 0.00027056400085712085,
+      "worker": {
+        "operation": "done",
+        "tick": null,
+        "started_s": 6.109386287999769,
+        "elapsed_s": 0.000527535000401258
+      }
+    }
+  }
+}

@@ -51,6 +51,10 @@ BALANCE_MAX_I_DUTY = 0.10
 # (1.5 periods: 50 ms at 30 Hz, 30 ms at 50 Hz). The IMU stays at 100 Hz.
 BALANCE_RATES_HZ = (30.0, 50.0)
 BALANCE_MAX_RATE_HZ = 50.0
+# Student-approved 2026-12-15 11:51: the balance target may be shifted from the
+# supported-pose reference (+4.089 deg) by --target-offset within +-this value.
+# The start gate and the tilt stop are centred on the shifted target.
+BALANCE_MAX_TARGET_OFFSET_DEG = 2.0
 
 
 def clamp(value, low, high, name="command"):

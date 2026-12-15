@@ -86,6 +86,14 @@ def validate_loop_rate(value):
     return value
 
 
+def validate_target_offset(value):
+    value = finite_number(value, 'target_offset_deg')
+    if not abs(value) <= limits.BALANCE_MAX_TARGET_OFFSET_DEG:
+        raise ValueError(f'target offset must be within +-{limits.BALANCE_MAX_TARGET_OFFSET_DEG} deg, '
+                         f'got {value}')
+    return value
+
+
 MIN_TAU_S = 0.1  # the validated ground PD reference value
 
 
@@ -126,7 +134,7 @@ def reference():
 
 
 def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty, ki=0.,
-                rate_hz=SAMPLE_RATE_HZ,
+                rate_hz=SAMPLE_RATE_HZ, target_offset_deg=0.,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -138,7 +146,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     rate_hz = validate_loop_rate(rate_hz)
     min_duty = validate_min_duty(min_duty)
     tau_s = validate_tau(tau_s)
-    target_deg = finite_number(target_deg, 'target_deg')
+    reference_deg = finite_number(target_deg, 'target_deg')
+    target_offset_deg = validate_target_offset(target_offset_deg)
+    target_deg = reference_deg + target_offset_deg
     if finite_number(vbat, 'vbat') <= 0:
         raise ValueError('positive manual pre-run voltage required')
     seconds = limits.BALANCE_MAX_SECONDS if max_seconds is None else finite_number(max_seconds, 'seconds')
@@ -150,6 +160,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     record = metadata if metadata is not None else {}
     record.update(schema=SCHEMA, status='running', reason='', balance_validated=False,
         kp_duty_per_deg=kp, kd_duty_per_dps=kd, ki_duty_per_deg_s=ki,
+        reference_target_deg=reference_deg, target_offset_deg=target_offset_deg,
         i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=rate_hz, sensor_rate_hz=100., max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
@@ -261,9 +272,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     return record
 
 
-def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ):
+def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ, offset=0.):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -295,6 +306,9 @@ def main():
                         help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
     parser.add_argument('--tau', type=float, required=True,
                         help=f'complementary filter time constant [s], {MIN_TAU_S} <= tau <= {limits.BALANCE_MAX_TAU_S}')
+    parser.add_argument('--target-offset', type=float, default=0.,
+                        help=f'shift of the upright target from the reference [deg], '
+                             f'within +-{limits.BALANCE_MAX_TARGET_OFFSET_DEG} (default 0)')
     parser.add_argument('--rate', type=float, default=SAMPLE_RATE_HZ,
                         help=f'control loop rate [Hz], one of {limits.BALANCE_RATES_HZ} (default {SAMPLE_RATE_HZ:g})')
     parser.add_argument('--seconds', type=float, default=limits.BALANCE_MAX_SECONDS,
@@ -304,17 +318,19 @@ def main():
         kp, kd = validate_gains(args.kp, args.kd)
         ki = validate_ki(args.ki)
         rate_hz = validate_loop_rate(args.rate)
+        offset = validate_target_offset(args.target_offset)
         min_duty = validate_min_duty(args.min_duty)
         if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
             raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
         bias = load_gyro_bias(ROOT / 'config/imu_gyro_bias.json')
         body = load_body_pitch(ROOT / 'config/imu_body_pitch_preview.json')
         wiring = load_gpio_config(ROOT / 'config/mdd3a_gpio.json')
-        target_deg, _ = reference()
+        reference_deg, _ = reference()
+        target_deg = reference_deg + offset
         tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg tau={tau_s:g} s rate={rate_hz:g} Hz')
+    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {offset:+g}) tau={tau_s:g} s rate={rate_hz:g} Hz')
     print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
           f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
@@ -332,7 +348,7 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz)
+    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz, offset)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -349,8 +365,8 @@ def main():
             try:
                 with SMBus(1) as bus:
                     run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
-                        rate_hz=rate_hz,
-                        target_deg=target_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
+                        rate_hz=rate_hz, target_offset_deg=offset,
+                        target_deg=reference_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
                         max_seconds=args.seconds,
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,
                                                          ground_balance=True, rate_hz=rate_hz),

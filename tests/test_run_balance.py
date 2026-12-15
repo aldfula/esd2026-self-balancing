@@ -79,7 +79,7 @@ class RunBalanceTests(unittest.TestCase):
         return sample
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
-                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30.):
+                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0.):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -96,7 +96,7 @@ class RunBalanceTests(unittest.TestCase):
         stream = stream or io.StringIO()
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
-            min_duty=min_duty, ki=ki, rate_hz=rate, driver_factory=factory,
+            min_duty=min_duty, ki=ki, rate_hz=rate, target_offset_deg=offset, driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
         return record, pi, drivers
@@ -351,6 +351,49 @@ class RunBalanceTests(unittest.TestCase):
                     target_deg=self.target, tau_s=.5, vbat=11.5, min_duty=.2, rate_hz=rate,
                     driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
+
+    def test_target_offset_shifts_error_and_is_logged(self):
+        runs = {}
+        for offset in (0., 1.):
+            stream = io.StringIO()
+            record, _, _ = self.run_loop(lambda i: (self.target+2, 0.), kp=.03, kd=.001, seconds=.5,
+                                         stream=stream, min_duty=.2, tau=.5, rate=50., offset=offset)
+            self.assertEqual(record['status'], 'stopped_time', record['reason'])
+            self.assertEqual(record['reference_target_deg'], self.target)
+            self.assertEqual(record['target_offset_deg'], offset)
+            self.assertAlmostEqual(record['target_deg'], self.target + offset)
+            runs[offset] = self.rows(stream)
+        for a, b in zip(runs[0.], runs[1.]):
+            self.assertAlmostEqual(float(a['rel_deg']) - float(b['rel_deg']), 1.)
+            self.assertAlmostEqual(float(a['p_term']) - float(b['p_term']), .03)
+
+    def test_tilt_stop_is_centred_on_the_shifted_target(self):
+        tilt = self.target + limits.MOTOR_TEST_MAX_TILT_DEG + .5
+        def profile(i):
+            return (self.target, 0.) if i == 0 else (tilt, 0.)
+        unshifted, _, _ = self.run_loop(profile, kp=.03, kd=.001, seconds=1., min_duty=.2, tau=.5,
+                                        rate=50., offset=0.)
+        shifted, pi, drivers = self.run_loop(profile, kp=.03, kd=.001, seconds=1., min_duty=.2, tau=.5,
+                                             rate=50., offset=1.)
+        self.assertEqual(unshifted['status'], 'stopped_tilt')
+        self.assertEqual(shifted['status'], 'stopped_time', shifted['reason'])
+        self.assert_stopped(pi, drivers)
+
+    def test_target_offset_out_of_range_is_rejected_before_devices(self):
+        called = []
+        for offset in (limits.BALANCE_MAX_TARGET_OFFSET_DEG + .01, -limits.BALANCE_MAX_TARGET_OFFSET_DEG - .01,
+                       float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    target_deg=self.target, tau_s=.5, vbat=11.5, min_duty=.2, rate_hz=50.,
+                    target_offset_deg=offset, driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
+
+    def test_main_passes_the_unshifted_reference(self):
+        # main() adds the offset for display only; run_balance must receive the reference.
+        source = Path(balance.__file__).read_text()
+        self.assertIn('target_deg=reference_deg, tau_s=tau_s', source)
+        self.assertEqual(source.count('target_offset_deg=offset'), 1)
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

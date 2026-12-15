@@ -1,0 +1,343 @@
+{
+  "started_at": "2026-12-15T09:00:03.789491+09:00",
+  "code_base_commit": "696db3372f3380996a6a58fd8df5ca17d4b69b28",
+  "code_working_tree_modified": false,
+  "schema": "pd-motor-scout-ground-balance-v1",
+  "mode": "supervised_tethered_ground_pd_balance_scout",
+  "status": "void",
+  "reason": "ValueError: ValueError: hold the body within the upright release threshold until the ready signal",
+  "pd_confirmed": true,
+  "control_ready": false,
+  "balance_validated": false,
+  "power_sequence": "cold_boot_connected",
+  "cold_boot_no_motion_reported": true,
+  "boot_observation_source": "student_report",
+  "boot_observation_scope": "before_program_only",
+  "boot_gpio_waveform_measured": false,
+  "pre_program_output_limit_verified": false,
+  "prepared_under_isolation": false,
+  "start_authorization_kind": "student_tethered_ground_balance_confirmation_before_preparation",
+  "preparation_seconds": 10,
+  "preparation_completed": true,
+  "preparation_elapsed_s": 10.002610489000062,
+  "rate_hz": 30.0,
+  "sensor_rate_hz": 100.0,
+  "seconds": 6.0,
+  "target_samples": 180,
+  "samples": 1,
+  "baseline_s": 1.0,
+  "post_s": 1.0,
+  "control_ticks": 0,
+  "pd_ticks": 1,
+  "drive_updates": 0,
+  "nonzero_commands": 0,
+  "applied_command_changes": 0,
+  "i2c_err": 0,
+  "limits": {
+    "MOTOR_MAX_DUTY": 0.6,
+    "MOTOR_TEST_DUTY": 0.1,
+    "MOTOR_TEST_MAX_SECONDS": 2.0,
+    "MOTOR_TEST_START_TILT_DEG": 5.0,
+    "MOTOR_TEST_MAX_TILT_DEG": 10.0,
+    "MAX_TILT_DEG": 35.0
+  },
+  "controller_config": {
+    "schema": "pd-motor-scout-ground-balance-config-v1",
+    "mode": "student_supervised_tethered_ground_only",
+    "rate_hz": 30.0,
+    "tau_s": 0.1,
+    "pd": {
+      "kp_duty_per_deg": 0.015,
+      "kd_duty_per_dps": 0.002,
+      "ki": 0.0,
+      "target_deg": 4.089
+    },
+    "body_reference_use": "provisional_relative_angle_for_tethered_ground_response_scout_only",
+    "forward_signs": {
+      "m1": 1,
+      "m2": 1
+    },
+    "balance_validated": false,
+    "evidence": {
+      "gain_status": "Reuse the existing ground PD gains. The higher cap is a student-selected test candidate requiring separate physical approval.",
+      "body_reference": "config/imu_body_pitch_preview.json",
+      "direction_records": [
+        "logs/experiments/2026-12-13-m1-data-ready-start.md",
+        "logs/experiments/2026-12-13-motor-direction-sequence.md"
+      ],
+      "scope": "One tethered ground balance window around the student-held upright reference. A single disturbance cue is allowed only after initial recovery and a continuous upright interval."
+    }
+  },
+  "gyro_bias": {
+    "schema": "mpu6050-gyro-bias-v1",
+    "axis_frame": "sensor",
+    "units": "deg/s",
+    "operation": "g_corrected = g - b",
+    "bias_dps": {
+      "x": -1.211645,
+      "y": 1.445355,
+      "z": -2.215295
+    },
+    "evidence": {
+      "source_log": "logs/imu-upright-static-2026-11-30-r02.csv",
+      "validation_record": "logs/experiments/2026-12-02-imu-gyro-bias-candidate-validation-resume.md",
+      "adoption_commit": "9db3684599602782c1ddd4c9acc62fec9e283883",
+      "scope": "Adopted for the same replacement MPU6050, unchanged mounting, raised structure and restrained upright stationary posture under maintained power; validation pre-run pack voltage 11.03-11.06 V. source_log is the first estimation run; all three 2026-11-30 upright r02/r03/r04 source paths and the estimation method are preserved in config/imu_gyro_bias_candidate_2026-12-01.json. Cold-start behavior, other conditions, body axes and upright offset remain unvalidated."
+    }
+  },
+  "body_pitch": {
+    "schema": "mpu6050-body-pitch-preview-v1",
+    "angle_units": "deg",
+    "rate_units": "deg/s",
+    "positive_direction": "forward",
+    "angle_source": "accelerometer_unfiltered",
+    "intended_use": "motor_disconnected_preview_only",
+    "up_reference_sensor": {
+      "x": 0.1344791428144995,
+      "y": -0.03692251756373577,
+      "z": 0.9902283008703765
+    },
+    "pitch_axis_sensor": {
+      "x": 0.011744841404850784,
+      "y": 0.9992947647517172,
+      "z": 0.0356655553746903
+    },
+    "gyro_bias_dps": {
+      "x": -1.211645,
+      "y": 1.445355,
+      "z": -2.215295
+    },
+    "evidence": {
+      "source_logs": [
+        "logs/imu-body-reference-2026-12-12-upright.csv",
+        "logs/imu-body-reference-2026-12-12-forward.csv",
+        "logs/imu-body-reference-2026-12-12-backward.csv"
+      ],
+      "motion_log": "logs/imu-body-forward-motion-2026-12-12-r01.csv",
+      "measurement_commit": "f310adb0697d5dba6d7fa7a7b81d069347003de3",
+      "motion_commit": "8a998395beb6e37e6977cb0b2d4828aaa0f12981",
+      "zero_reference": "Student eyeballed the body upright relative to the wheel/motor axle and designated sensor +X as forward. This is a provisional user reference, not precision vertical or a measured balance point.",
+      "scope": "Same MPU6050 and mounting as the three stationary reference poses and manual forward/return trial. Unit up vector comes from the upright mean acceleration; the pitch axis is the normalized sum of normalized forward-cross-upright and upright-cross-backward axes. Forward-positive sign was checked in one manual motion scout. Student approved this provisional zero and axis for motor-disconnected preview. No accelerometer scale/offset calibration, filtering, control-ready estimate, precise absolute angle, or balancing performance has been validated."
+    }
+  },
+  "wiring": {
+    "schema": "mdd3a-pigpio-wave-v1",
+    "mode": "student_supervised_only",
+    "pin_numbering": "BCM",
+    "channels": {
+      "m1": {
+        "a_bcm": 27,
+        "b_bcm": 17,
+        "student_label": "left_from_front"
+      },
+      "m2": {
+        "a_bcm": 24,
+        "b_bcm": 23,
+        "student_label": "right_from_front"
+      }
+    },
+    "pwm_hz": 1000
+  },
+  "vbat": 11.48,
+  "vbat_source": "manual_pre_run",
+  "motor_interface": "pigpio_one_shot_wave",
+  "command_kind": "daemon_ack_not_physical_measurement",
+  "wave_window_s": 0.05,
+  "physical_verdict": "pending_student_observation",
+  "stop_errors": [],
+  "release_threshold_deg": 2.0,
+  "release_wait_s": 2.0,
+  "release_ready_t": null,
+  "release_trigger_t": null,
+  "initial_recovery_t": null,
+  "disturbance_ready_t": null,
+  "driver_start": {
+    "backend": "pigpio_one_shot_wave",
+    "config": {
+      "schema": "mdd3a-pigpio-wave-v1",
+      "mode": "student_supervised_only",
+      "pin_numbering": "BCM",
+      "channels": {
+        "m1": {
+          "a_bcm": 27,
+          "b_bcm": 17,
+          "student_label": "left_from_front"
+        },
+        "m2": {
+          "a_bcm": 24,
+          "b_bcm": 23,
+          "student_label": "right_from_front"
+        }
+      },
+      "pwm_hz": 1000
+    },
+    "daemon_version": 79,
+    "armed": false,
+    "fault_latched": false,
+    "closed": false,
+    "zero_command_confirmed": true,
+    "last_limited": [
+      0.0,
+      0.0
+    ],
+    "last_quantized": [
+      0.0,
+      0.0
+    ],
+    "wave_window_us": 50000,
+    "robot_forward_verified": false,
+    "control_ready": false,
+    "stop_confirmation_kind": "daemon_command_ack_only",
+    "stop_errors": [],
+    "ground_balance_duty_cap": 0.6
+  },
+  "registers_start": {
+    "PWR_MGMT_1": 1,
+    "PWR_MGMT_2": 0,
+    "SMPLRT_DIV": 9,
+    "CONFIG": 5,
+    "GYRO_CONFIG": 0,
+    "ACCEL_CONFIG": 0,
+    "FIFO_EN": 0,
+    "USER_CTRL": 0,
+    "INT_PIN_CFG": 0,
+    "INT_ENABLE": 1,
+    "WHO_AM_I": 104
+  },
+  "initial_probe": {
+    "sample": {
+      "ax_raw": 1630,
+      "ay_raw": -680,
+      "az_raw": 16664,
+      "temp_raw": -5469,
+      "gx_raw": -213,
+      "gy_raw": -265,
+      "gz_raw": -291,
+      "ax_g": 0.0994873046875,
+      "ay_g": -0.04150390625,
+      "az_g": 1.01708984375,
+      "temp_c": 20.44470588235294,
+      "gx_dps": -1.6259541984732824,
+      "gy_dps": -2.0229007633587788,
+      "gz_dps": -2.2213740458015265,
+      "gx_corrected_dps": -0.4143091984732823,
+      "gy_corrected_dps": -3.468255763358779,
+      "gz_corrected_dps": -0.006079045801526739,
+      "theta_deg": 2.1439084133434836,
+      "gyro_dps": -3.4708926355176977
+    },
+    "read_convert_s": 0.004281561999960104,
+    "angle_gate": "PASS",
+    "timing_gate": "PASS"
+  },
+  "driver_end": {
+    "backend": "pigpio_one_shot_wave",
+    "config": {
+      "schema": "mdd3a-pigpio-wave-v1",
+      "mode": "student_supervised_only",
+      "pin_numbering": "BCM",
+      "channels": {
+        "m1": {
+          "a_bcm": 27,
+          "b_bcm": 17,
+          "student_label": "left_from_front"
+        },
+        "m2": {
+          "a_bcm": 24,
+          "b_bcm": 23,
+          "student_label": "right_from_front"
+        }
+      },
+      "pwm_hz": 1000
+    },
+    "daemon_version": 79,
+    "armed": false,
+    "fault_latched": false,
+    "closed": true,
+    "zero_command_confirmed": true,
+    "last_limited": [
+      0.0,
+      0.0
+    ],
+    "last_quantized": [
+      0.0,
+      0.0
+    ],
+    "wave_window_us": 50000,
+    "robot_forward_verified": false,
+    "control_ready": false,
+    "stop_confirmation_kind": "daemon_command_ack_only",
+    "stop_errors": [],
+    "ground_balance_duty_cap": 0.6
+  },
+  "fault_latched": true,
+  "writer_diagnostics": {
+    "clock": "monotonic_seconds_since_writer_creation",
+    "queue_capacity": 128,
+    "queue_high_water_observed": 1,
+    "history_limit": 128,
+    "recent_enqueues": [
+      {
+        "event": "enqueued",
+        "tick": 0,
+        "t_s": 10.412261721999812,
+        "queue_size_approx": 1,
+        "rows_completed": 0,
+        "last_row_write_wall_s": 0.0,
+        "worker": {
+          "operation": "waiting_for_row",
+          "tick": null,
+          "started_s": 0.001698531999863917,
+          "elapsed_s": 10.410563189999948
+        }
+      }
+    ],
+    "first_fault": null,
+    "writer_error": null,
+    "operation_timings": {
+      "header": {
+        "count": 1,
+        "last_wall_s": 0.0003652999998848827,
+        "max_wall_s": 0.0003652999998848827,
+        "last_thread_cpu_s": 0.0003505730000000001,
+        "max_thread_cpu_s": 0.0003505730000000001,
+        "last_tick": null,
+        "max_wall_tick": null
+      },
+      "row": {
+        "count": 1,
+        "last_wall_s": 0.0005720619999465271,
+        "max_wall_s": 0.0005720619999465271,
+        "last_thread_cpu_s": 0.0005602599999999999,
+        "max_thread_cpu_s": 0.0005602599999999999,
+        "last_tick": 0,
+        "max_wall_tick": 0
+      },
+      "flush": {
+        "count": 1,
+        "last_wall_s": 0.0002761359999112756,
+        "max_wall_s": 0.0002761359999112756,
+        "last_thread_cpu_s": 0.00026083300000000025,
+        "max_thread_cpu_s": 0.00026083300000000025,
+        "last_tick": null,
+        "max_wall_tick": null
+      }
+    },
+    "final": {
+      "event": "closed",
+      "tick": null,
+      "t_s": 10.416250795999986,
+      "queue_size_approx": 0,
+      "rows_completed": 1,
+      "last_row_write_wall_s": 0.0005720619999465271,
+      "worker": {
+        "operation": "done",
+        "tick": null,
+        "started_s": 10.415952889999971,
+        "elapsed_s": 0.0002979060000143363
+      }
+    }
+  },
+  "mean_dt_s": null,
+  "max_dt_s": null
+}

@@ -1,0 +1,2 @@
+t,tick,theta_deg,gyro_dps,wheel_l,wheel_r,u_l,u_r,vbat,i2c_err,valid,error,read_s,compute_s,theta_filtered_deg,rel_deg,dt_s,p_term,d_term,u_request,u_comp,u_limited
+0.0009806440002648742,0,,,,,0.0,0.0,11.26,0,0,ValueError: no fresh DATA_RDY sample,,,,,,,,,,

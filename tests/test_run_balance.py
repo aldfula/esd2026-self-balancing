@@ -118,7 +118,7 @@ class RunBalanceTests(unittest.TestCase):
 
     def test_tilt_beyond_limit_stops_and_zeroes(self):
         def profile(i):
-            return (self.target+2, 0.) if i < 10 else (self.target+limits.MOTOR_TEST_MAX_TILT_DEG+5, 0.)
+            return (self.target+2, 0.) if i < 10 else (self.target+limits.BALANCE_STOP_TILT_DEG+.5, 0.)
         record, pi, drivers = self.run_loop(profile, seconds=5.0)
         self.assertEqual(record['status'], 'stopped_tilt', record['reason'])
         self.assertGreater(record['control_ticks'], 0)
@@ -369,7 +369,7 @@ class RunBalanceTests(unittest.TestCase):
             self.assertAlmostEqual(float(a['p_term']) - float(b['p_term']), .03)
 
     def test_tilt_stop_is_centred_on_the_shifted_target(self):
-        tilt = self.target + limits.MOTOR_TEST_MAX_TILT_DEG + .5
+        tilt = self.target + limits.BALANCE_STOP_TILT_DEG + .5
         def profile(i):
             return (self.target, 0.) if i == 0 else (tilt, 0.)
         unshifted, _, _ = self.run_loop(profile, kp=.03, kd=.001, seconds=1., min_duty=.2, tau=.5,
@@ -452,6 +452,15 @@ class RunBalanceTests(unittest.TestCase):
                     accel_gate_g=gate, driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
 
+    def test_balance_stop_is_30_deg_and_scouts_keep_10(self):
+        self.assertEqual(limits.BALANCE_STOP_TILT_DEG, 30.)
+        self.assertEqual(limits.MOTOR_TEST_MAX_TILT_DEG, 10.)
+        record, pi, drivers = self.run_loop(lambda i: (self.target, 0.) if i == 0 else (self.target+15, 0.),
+                                            seconds=.5)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['stop_tilt_deg'], 30.)
+        self.assert_stopped(pi, drivers)
+
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),
                                             seconds=.5)
@@ -476,13 +485,13 @@ class RunBalanceTests(unittest.TestCase):
         # 0945/1003 runs: wheel acceleration moved the accel angle ~10 deg in one tick
         # while the gyro stayed near zero. A one-tick raw +15 deg spike must not stop.
         def profile(i):
-            return (self.target+15, 0.) if i == 12 else (self.target+.2, 0.)
+            return (self.target+limits.BALANCE_STOP_TILT_DEG+.5, 0.) if i == 12 else (self.target+.2, 0.)
         stream = io.StringIO()
         record, pi, drivers = self.run_loop(profile, seconds=1.0, stream=stream)
         self.assertEqual(record['status'], 'stopped_time', record['reason'])
         spike = [r for r in self.rows(stream) if r['tick'] == '11'][0]
-        self.assertGreater(float(spike['theta_deg']) - self.target, limits.MOTOR_TEST_MAX_TILT_DEG)
-        self.assertLess(abs(float(spike['rel_deg'])), limits.MOTOR_TEST_MAX_TILT_DEG)
+        self.assertGreater(float(spike['theta_deg']) - self.target, limits.BALANCE_STOP_TILT_DEG)
+        self.assertLess(abs(float(spike['rel_deg'])), limits.BALANCE_STOP_TILT_DEG)
         self.assert_stopped(pi, drivers)
 
     def test_raw_beyond_final_cutoff_still_zeroes_through_driver(self):
@@ -496,7 +505,7 @@ class RunBalanceTests(unittest.TestCase):
 
     def test_tilt_stop_reason_names_raw_and_filtered(self):
         def profile(i):
-            return (self.target+2, 0.) if i < 10 else (self.target+limits.MOTOR_TEST_MAX_TILT_DEG+5, 0.)
+            return (self.target+2, 0.) if i < 10 else (self.target+limits.BALANCE_STOP_TILT_DEG+.5, 0.)
         record, _, _ = self.run_loop(profile, seconds=5.0)
         self.assertIn('raw +', record['reason'])
         self.assertIn('filtered', record['reason'])

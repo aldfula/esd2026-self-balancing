@@ -1,6 +1,7 @@
 """Continuous balance loop PC tests: real filter/PD/driver code, fake I2C/clock/GPIO."""
 
 import io
+import json
 import math
 from pathlib import Path
 import struct
@@ -400,8 +401,8 @@ class RunBalanceTests(unittest.TestCase):
     def test_main_passes_the_unshifted_reference(self):
         # main() adds the offset for display only; run_balance must receive the reference.
         source = Path(balance.__file__).read_text()
-        self.assertIn('target_deg=reference_deg, tau_s=tau_s', source)
-        self.assertEqual(source.count('target_offset_deg=offset'), 1)
+        self.assertIn("target_deg=reference_deg, tau_s=c['tau_s']", source)
+        self.assertEqual(source.count("target_offset_deg=c['offset']"), 1)
 
     def test_accel_gate_off_matches_default_and_logs_magnitude(self):
         streams = {}
@@ -652,6 +653,47 @@ class RunBalanceTests(unittest.TestCase):
         for bad in (5, 0, 9.0):
             with self.assertRaises(ValueError):
                 MPU6050(Bus(), smplrt_div=bad)
+
+    def parse(self, *argv):
+        return balance.resolve_settings(balance.build_parser().parse_args(list(argv)))
+
+    def test_best_preset_matches_the_1408_run_record(self):
+        c = self.parse('--preset', 'best')
+        record = json.load(open(next(ROOT.glob('logs/balance/2026-12-15-1408-*.csv.json'))))
+        pairs = dict(kp='kp_duty_per_deg', kd='kd_duty_per_dps', ki='ki_duty_per_deg_s', min_duty='min_duty',
+                     tau_s='tau_s', kp_far='kp_far_duty_per_deg', knee='kp_knee_deg', kd_far='kd_far_duty_per_dps',
+                     kv='kv_deg_per_duty', v_tau='v_tau_s', gate='accel_gate_g', offset='target_offset_deg',
+                     rate_hz='rate_hz')
+        for mine, theirs in pairs.items():
+            self.assertEqual(c[mine], record[theirs], mine)
+        self.assertEqual(len(pairs), 13)
+        self.assertEqual((c['preset'], c['seconds']), ('best', 600.))
+
+    def test_preset_cannot_be_mixed_and_explicit_options_need_core_gains(self):
+        with self.assertRaisesRegex(ValueError, 'cannot be combined'):
+            self.parse('--preset', 'best', '--kp', '.04')
+        with self.assertRaisesRegex(ValueError, 'missing required options'):
+            self.parse('--kp', '.03', '--kd', '.001')
+        c = self.parse('--kp', '.03', '--kd', '.001', '--min-duty', '.2', '--tau', '.5')
+        self.assertEqual((c['ki'], c['kv'], c['kp_far'], c['rate_hz'], c['seconds']),
+                         (0., 0., 0., 30., limits.BALANCE_MAX_SECONDS))
+
+    def test_run_time_ceiling_is_600_s(self):
+        self.assertEqual(limits.BALANCE_MAX_SECONDS, 600.)
+        self.assertEqual(self.parse('--preset', 'best')['seconds'], 600.)
+        self.assertEqual(self.parse('--kp', '.03', '--kd', '.001', '--min-duty', '.2', '--tau', '.5',
+                                    '--seconds', '600')['seconds'], 600.)
+        with self.assertRaises(ValueError):
+            self.parse('--kp', '.03', '--kd', '.001', '--min-duty', '.2', '--tau', '.5', '--seconds', '601')
+
+    def test_long_run_still_stops_on_tilt_and_records_max_tilt(self):
+        def profile(i):
+            return (self.target+.2, 0.) if i < 1200 else (self.target+limits.BALANCE_STOP_TILT_DEG+.5, 0.)
+        record, pi, drivers = self.run_loop(profile, kp=.03, kd=.001, seconds=60., min_duty=.15, tau=.1, rate=50.)
+        self.assertEqual(record['status'], 'stopped_tilt', record['reason'])
+        self.assertGreater(record['control_ticks'], 1100)
+        self.assertGreater(record['max_abs_rel_deg'], limits.BALANCE_STOP_TILT_DEG)
+        self.assert_stopped(pi, drivers)
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

@@ -28,7 +28,8 @@ MOTOR_GROUND_BALANCE_DISTURBANCE_MARGIN_S = 0.50
 # Student-approved 2026-12-15 09:23 for the supervised continuous balance loop
 # (tools/run_balance.py). Run-time and gain ceilings only; the duty cap stays
 # MOTOR_GROUND_BALANCE_MAX_DUTY and the tilt stop stays MOTOR_TEST_MAX_TILT_DEG.
-BALANCE_MAX_SECONDS = 30.0
+# 2026-12-15 14:27 student-approved raise for long demo runs: 30 -> 600 s.
+BALANCE_MAX_SECONDS = 600.0
 # 2026-12-15 13:04 student-approved raise for gain exploration: Kp 0.05 -> 0.20,
 # Kd 0.01 -> 0.03. Output stays bounded by MOTOR_GROUND_BALANCE_MAX_DUTY.
 BALANCE_MAX_KP = 0.20

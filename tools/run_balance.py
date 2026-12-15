@@ -25,6 +25,7 @@ from copy import deepcopy
 from datetime import datetime
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -261,7 +262,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         deadband_request=kp * limits.BALANCE_DEADBAND_DEG,
         final_tilt_cutoff_deg=limits.MAX_TILT_DEG, vbat=vbat, vbat_source='manual_pre_run',
         gyro_bias=deepcopy(bias), body_pitch=deepcopy(body),
-        control_ticks=0, nonzero_commands=0, i2c_err=0, stop_t=None, stop_errors=[])
+        control_ticks=0, nonzero_commands=0, i2c_err=0, max_abs_rel_deg=0., stop_t=None, stop_errors=[])
     writer = CSVWriter(stream, diagnostics=True, fields=FIELDS)
     driver = None
     times = []
@@ -319,6 +320,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                     record['accel_gated_ticks'] += 1
                 rel = filtered - target_deg
                 row.update(theta_filtered_deg=filtered, rel_deg=rel, dt_s=0. if dt is None else dt)
+                record['max_abs_rel_deg'] = max(record['max_abs_rel_deg'], abs(rel))
                 raw_rel = sample['theta_deg'] - target_deg
                 if abs(rel) > stop_tilt:
                     record.update(status='stopped_tilt',
@@ -404,69 +406,108 @@ def read_voltage(input_fn=input):
     return vbat
 
 
-def main():
+PRESETS = {
+    # Best exploratory run of 2026-12-15 (1408: 20.3 s to 10 deg, n = 1, not confirmed).
+    'best': dict(kp=.03, kd=.001, ki=.02, min_duty=.15, tau=1., kp_far=.15, kp_knee=2., kd_far=.003,
+                 kv=2., v_tau=.3, accel_gate=0., target_offset=.25, rate=50., seconds=600.),
+}
+TUNING = ('kp', 'kd', 'ki', 'min_duty', 'tau', 'kp_far', 'kp_knee', 'kd_far', 'kv', 'v_tau',
+          'accel_gate', 'target_offset', 'rate', 'seconds')
+DEFAULTS = dict(ki=0., kp_far=0., kp_knee=2., kd_far=0., kv=0., v_tau=.3, accel_gate=0.,
+                target_offset=0., rate=SAMPLE_RATE_HZ, seconds=limits.BALANCE_MAX_SECONDS)
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--kp', type=float, required=True,
-                        help=f'duty per deg, 0 < kp <= {limits.BALANCE_MAX_KP}')
-    parser.add_argument('--ki', type=float, default=0.,
+    parser.add_argument('--preset', choices=sorted(PRESETS),
+                        help='use a stored setting; cannot be combined with tuning options')
+    parser.add_argument('--no-log', action='store_true',
+                        help='write no CSV or sidecar (demo only; not usable as an experiment record)')
+    parser.add_argument('--kp', type=float, help=f'duty per deg, 0 < kp <= {limits.BALANCE_MAX_KP}')
+    parser.add_argument('--ki', type=float,
                         help=f'duty per deg*s, 0 <= ki <= {limits.BALANCE_MAX_KI} (default 0); '
                              f'integral contribution clamped to +-{limits.BALANCE_MAX_I_DUTY}')
-    parser.add_argument('--kd', type=float, required=True,
-                        help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
-    parser.add_argument('--min-duty', type=float, required=True,
+    parser.add_argument('--kd', type=float, help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
+    parser.add_argument('--min-duty', type=float,
                         help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
-    parser.add_argument('--tau', type=float, required=True,
+    parser.add_argument('--tau', type=float,
                         help=f'complementary filter time constant [s], {MIN_TAU_S} <= tau <= {limits.BALANCE_MAX_TAU_S}')
-    parser.add_argument('--kp-far', type=float, default=0.,
+    parser.add_argument('--kp-far', type=float,
                         help=f'P slope beyond --kp-knee, 0 = off (default), Kp..{limits.BALANCE_MAX_KP_FAR}')
-    parser.add_argument('--kp-knee', type=float, default=2.,
+    parser.add_argument('--kp-knee', type=float,
                         help=f'tilt where --kp-far starts [deg], within {limits.BALANCE_KP_KNEE_RANGE_DEG}')
-    parser.add_argument('--kd-far', type=float, default=0.,
+    parser.add_argument('--kd-far', type=float,
                         help=f'D gain beyond --kp-knee (ramped over {limits.BALANCE_KD_FAR_RAMP_DEG:g} deg), '
                              f'0 = off (default), Kd..{limits.BALANCE_MAX_KD_FAR}')
-    parser.add_argument('--kv', type=float, default=0.,
+    parser.add_argument('--kv', type=float,
                         help=f'speed feedback: target tilt shift per unit of low-passed duty [deg], '
                              f'0 = off (default), at most {limits.BALANCE_MAX_KV_DEG}')
-    parser.add_argument('--v-tau', type=float, default=.3,
+    parser.add_argument('--v-tau', type=float,
                         help=f'speed proxy low-pass time constant [s], within {limits.BALANCE_V_TAU_RANGE_S}')
-    parser.add_argument('--accel-gate', type=float, default=0.,
+    parser.add_argument('--accel-gate', type=float,
                         help=f'skip the accel correction when ||a|-1 g| exceeds this [g], '
                              f'0 = off (default), at most {limits.BALANCE_MAX_ACCEL_GATE_G}')
-    parser.add_argument('--target-offset', type=float, default=0.,
+    parser.add_argument('--target-offset', type=float,
                         help=f'shift of the upright target from the reference [deg], '
                              f'within +-{limits.BALANCE_MAX_TARGET_OFFSET_DEG} (default 0)')
-    parser.add_argument('--rate', type=float, default=SAMPLE_RATE_HZ,
+    parser.add_argument('--rate', type=float,
                         help=f'control loop rate [Hz], one of {limits.BALANCE_RATES_HZ} (default {SAMPLE_RATE_HZ:g})')
-    parser.add_argument('--seconds', type=float, default=limits.BALANCE_MAX_SECONDS,
+    parser.add_argument('--seconds', type=float,
                         help=f'run time, at most {limits.BALANCE_MAX_SECONDS:g} s')
+    return parser
+
+
+def resolve_settings(args):
+    """Return validated settings from a preset or from explicit options, never a mix."""
+    given = {name: getattr(args, name) for name in TUNING if getattr(args, name) is not None}
+    if args.preset is not None:
+        if given:
+            raise ValueError('--preset cannot be combined with ' + ', '.join(sorted(given)))
+        raw = dict(PRESETS[args.preset])
+    else:
+        missing = [name for name in ('kp', 'kd', 'min_duty', 'tau') if name not in given]
+        if missing:
+            raise ValueError('missing required options: ' + ', '.join('--' + m.replace('_', '-') for m in missing))
+        raw = dict(DEFAULTS, **given)
+    kp, kd = validate_gains(raw['kp'], raw['kd'])
+    kp_far, knee = validate_gain_schedule(kp, raw['kp_far'], raw['kp_knee'])
+    kv, v_tau = validate_speed_feedback(raw['kv'], raw['v_tau'])
+    seconds = finite_number(raw['seconds'], 'seconds')
+    if not 0 < seconds <= limits.BALANCE_MAX_SECONDS:
+        raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
+    return dict(preset=args.preset, kp=kp, kd=kd, ki=validate_ki(raw['ki']),
+                min_duty=validate_min_duty(raw['min_duty']), tau_s=validate_tau(raw['tau']),
+                kp_far=kp_far, knee=knee, kd_far=validate_kd_far(kd, raw['kd_far']), kv=kv, v_tau=v_tau,
+                gate=validate_accel_gate(raw['accel_gate']), offset=validate_target_offset(raw['target_offset']),
+                rate_hz=validate_loop_rate(raw['rate']), seconds=seconds)
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     try:
-        kp, kd = validate_gains(args.kp, args.kd)
-        ki = validate_ki(args.ki)
-        rate_hz = validate_loop_rate(args.rate)
-        offset = validate_target_offset(args.target_offset)
-        gate = validate_accel_gate(args.accel_gate)
-        kv, v_tau = validate_speed_feedback(args.kv, args.v_tau)
-        kp_far, knee = validate_gain_schedule(kp, args.kp_far, args.kp_knee)
-        kd_far = validate_kd_far(kd, args.kd_far)
-        min_duty = validate_min_duty(args.min_duty)
-        if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
-            raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
+        c = resolve_settings(args)
         bias = load_gyro_bias(ROOT / 'config/imu_gyro_bias.json')
         body = load_body_pitch(ROOT / 'config/imu_body_pitch_preview.json')
         wiring = load_gpio_config(ROOT / 'config/mdd3a_gpio.json')
         reference_deg, _ = reference()
-        target_deg = reference_deg + offset
-        tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {offset:+g}) tau={tau_s:g} s rate={rate_hz:g} Hz accel_gate={gate:g} g kv={kv:g} v_tau={v_tau:g} s kp_far={kp_far:g} kd_far={kd_far:g} knee={knee:g} deg')
-    print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
-          f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
-          f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
-    print(f'Stops on filtered tilt beyond +-{limits.BALANCE_STOP_TILT_DEG:g} deg, Ctrl+C, '
-          f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
+    target_deg = reference_deg + c['offset']
+    print(f"Continuous balance{' preset=' + c['preset'] if c['preset'] else ''}: "
+          f"Kp={c['kp']:g} Kd={c['kd']:g} Ki={c['ki']:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) "
+          f"target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {c['offset']:+g}) "
+          f"tau={c['tau_s']:g} s rate={c['rate_hz']:g} Hz accel_gate={c['gate']:g} g "
+          f"kv={c['kv']:g} v_tau={c['v_tau']:g} s kp_far={c['kp_far']:g} kd_far={c['kd_far']:g} "
+          f"knee={c['knee']:g} deg")
+    print(f"Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = "
+          f"{c['kp']*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise "
+          f"{c['min_duty']:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.")
+    print(f"Stops on filtered tilt beyond +-{limits.BALANCE_STOP_TILT_DEG:g} deg, Ctrl+C, "
+          f"or {c['seconds']:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.")
+    if args.no_log:
+        print('NO LOG: no CSV or sidecar will be written; this run is not an experiment record.')
     print('Floor, fall restraint attached, 2 m clear, power cutoff within reach, pigpiod active.')
     try:
         vbat = read_voltage()
@@ -476,13 +517,15 @@ def main():
     if input(f'Type {TOKEN} to run once: ') != TOKEN:
         print('CANCELLED: no devices opened')
         return 1
-    stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
-    directory = ROOT / 'logs/balance'
-    directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz, offset, gate, kv, kp_far,
-                         kd_far)
-    sidecar = Path(str(output) + '.json')
-    record = dict(started_at=datetime.now().astimezone().isoformat())
+    record = dict(started_at=datetime.now().astimezone().isoformat(), preset=c['preset'], logged=not args.no_log)
+    output = sidecar = None
+    if not args.no_log:
+        stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
+        directory = ROOT / 'logs/balance'
+        directory.mkdir(parents=True, exist_ok=True)
+        output = next_output(directory, stamp, c['kp'], c['kd'], c['min_duty'], c['tau_s'], c['ki'],
+                             c['rate_hz'], c['offset'], c['gate'], c['kv'], c['kp_far'], c['kd_far'])
+        sidecar = Path(str(output) + '.json')
     try:
         from smbus2 import SMBus
         from src.sensing.mpu6050 import MPU6050
@@ -491,32 +534,40 @@ def main():
         record['code_working_tree_modified'] = bool(subprocess.check_output(
             ['git', 'status', '--porcelain', '--', 'hw', 'src', 'config', 'tools'],
             cwd=ROOT, text=True).strip())
-        with output.open('x', newline='') as stream, sidecar.open('x') as meta:
-            json.dump(record, meta, indent=2)
-            meta.flush()
+        stream = open(os.devnull, 'w') if args.no_log else output.open('x', newline='')
+        meta = None if args.no_log else sidecar.open('x')
+        try:
+            if meta is not None:
+                json.dump(record, meta, indent=2)
+                meta.flush()
             try:
                 with SMBus(1) as bus:
-                    run_balance(MPU6050(bus, smplrt_div=sensor_divider(rate_hz)), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
-                        rate_hz=rate_hz, target_offset_deg=offset, accel_gate_g=gate, kv=kv, v_tau_s=v_tau,
-                        kp_far=kp_far, kp_knee_deg=knee, kd_far=kd_far,
-                        target_deg=reference_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
-                        max_seconds=args.seconds,
+                    run_balance(MPU6050(bus, smplrt_div=sensor_divider(c['rate_hz'])), stream, bias=bias, body=body,
+                        kp=c['kp'], kd=c['kd'], ki=c['ki'], rate_hz=c['rate_hz'], target_offset_deg=c['offset'],
+                        accel_gate_g=c['gate'], kv=c['kv'], v_tau_s=c['v_tau'], kp_far=c['kp_far'],
+                        kp_knee_deg=c['knee'], kd_far=c['kd_far'], target_deg=reference_deg, tau_s=c['tau_s'],
+                        vbat=vbat, min_duty=c['min_duty'], max_seconds=c['seconds'],
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,
-                                                         ground_balance=True, rate_hz=rate_hz),
+                                                         ground_balance=True, rate_hz=c['rate_hz']),
                         notify=lambda text: print(text, flush=True), metadata=record)
             except Exception as exc:
                 record.update(status='void', reason=f'{type(exc).__name__}: {exc}')
-            meta.seek(0)
-            json.dump(record, meta, indent=2, allow_nan=False)
-            meta.write('\n')
-            meta.truncate()
+            if meta is not None:
+                meta.seek(0)
+                json.dump(record, meta, indent=2, allow_nan=False)
+                meta.write('\n')
+                meta.truncate()
+        finally:
+            stream.close()
+            if meta is not None:
+                meta.close()
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'VOID: {exc}', file=sys.stderr)
         return 1
     print(f"{record['status'].upper()}: {record['reason']}")
-    print(f"log={output.relative_to(ROOT)} samples={record.get('samples', 0)} "
-          f"ticks={record.get('control_ticks', 0)} nonzero={record.get('nonzero_commands', 0)} "
-          f"run_s={record.get('run_seconds', 0):.2f}")
+    where = 'log=none (--no-log)' if args.no_log else f'log={output.relative_to(ROOT)}'
+    print(f"{where} ticks={record.get('control_ticks', 0)} nonzero={record.get('nonzero_commands', 0)} "
+          f"run_s={record.get('run_seconds', 0):.2f} max_tilt_deg={record.get('max_abs_rel_deg', 0):.2f}")
     print('Report what you saw: did it stand, which way did it fall, did the wheels stop.')
     return 0 if record['status'] in ('stopped_tilt', 'stopped_time', 'stopped_by_student') else 1
 

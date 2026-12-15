@@ -79,7 +79,8 @@ class RunBalanceTests(unittest.TestCase):
         return sample
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
-                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0., gate=0.):
+                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0., gate=0., kv=0.,
+                 v_tau=.3):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -97,6 +98,7 @@ class RunBalanceTests(unittest.TestCase):
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
             min_duty=min_duty, ki=ki, rate_hz=rate, target_offset_deg=offset, accel_gate_g=gate,
+            kv=kv, v_tau_s=v_tau,
             driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
@@ -480,6 +482,67 @@ class RunBalanceTests(unittest.TestCase):
         self.assertAlmostEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
         self.assertLessEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
         self.assert_stopped(pi, drivers)
+
+    def test_zero_kv_matches_default_control(self):
+        streams = {}
+        for kv in (None, 0.):
+            stream = io.StringIO()
+            kwargs = {} if kv is None else dict(kv=kv)
+            record, _, _ = self.run_loop(lambda i: (self.target+2, 3.), kp=.03, kd=.001, ki=.02, seconds=.5,
+                                         stream=stream, min_duty=.15, tau=1., rate=50., **kwargs)
+            self.assertEqual(record['status'], 'stopped_time', record['reason'])
+            streams[kv] = self.rows(stream)
+        for a, b in zip(streams[None], streams[0.]):
+            self.assertEqual(a['u_l'], b['u_l'])
+            self.assertEqual(float(b['target_shift_deg']), 0.)
+
+    def test_forward_drive_shifts_target_back_and_raises_forward_request(self):
+        runs = {}
+        for kv in (0., 2.):
+            stream = io.StringIO()
+            record, pi, drivers = self.run_loop(lambda i: (self.target+2, 0.), kp=.03, kd=.001, seconds=1.,
+                                                stream=stream, min_duty=.15, tau=1., rate=50., kv=kv, v_tau=.3)
+            self.assertEqual(record['status'], 'stopped_time', record['reason'])
+            self.assertEqual(record['kv_deg_per_duty'], kv)
+            runs[kv] = self.rows(stream)
+            self.assert_stopped(pi, drivers)
+        last0, last2 = runs[0.][-1], runs[2.][-1]
+        self.assertGreater(float(last2['v_est']), .1)
+        self.assertLess(float(last2['target_shift_deg']), -.2)
+        self.assertAlmostEqual(float(last2['target_shift_deg']), -2. * float(last2['v_est']))
+        self.assertGreater(float(last2['p_term']), float(last0['p_term']))
+        self.assertAlmostEqual(float(last2['p_term']) - float(last0['p_term']),
+                               -.03 * float(last2['target_shift_deg']))
+        self.assertEqual(float(runs[2.][0]['target_shift_deg']), 0.)
+        self.assertEqual(float(runs[2.][0]['v_est']), 0.)
+
+    def test_speed_shift_is_capped(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target, 0.) if i == 0 else (self.target+8, 0.), kp=.05,
+                                     kd=.001, seconds=2., stream=stream,
+                                     min_duty=.2, tau=1., rate=50., kv=limits.BALANCE_MAX_KV_DEG, v_tau=.05)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        shifts = [float(r['target_shift_deg']) for r in self.rows(stream)]
+        self.assertAlmostEqual(min(shifts), -limits.BALANCE_MAX_SPEED_TILT_DEG)
+        self.assertGreaterEqual(min(shifts), -limits.BALANCE_MAX_SPEED_TILT_DEG)
+
+    def test_speed_step_and_target_shift_math(self):
+        self.assertAlmostEqual(balance.speed_step(0., .5, .02, .2), .05)
+        self.assertEqual(balance.speed_step(.3, .5, 0., .2), .3)
+        self.assertEqual(balance.speed_step(0., .5, 1., .2), .5)
+        self.assertAlmostEqual(balance.target_shift(2., .25), -.5)
+        self.assertEqual(balance.target_shift(10., -1.), limits.BALANCE_MAX_SPEED_TILT_DEG)
+
+    def test_speed_feedback_out_of_range_is_rejected_before_devices(self):
+        called = []
+        low, high = limits.BALANCE_V_TAU_RANGE_S
+        for kv, v_tau in ((-.1, .3), (limits.BALANCE_MAX_KV_DEG + .1, .3), (1., low - .01), (1., high + .1),
+                          (float('nan'), .3)):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    target_deg=self.target, tau_s=1., vbat=11.5, min_duty=.15, rate_hz=50., kv=kv,
+                    v_tau_s=v_tau, driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

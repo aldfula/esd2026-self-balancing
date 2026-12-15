@@ -68,6 +68,12 @@ BALANCE_MAX_ACCEL_GATE_G = 0.5
 # +-BALANCE_STOP_TILT_DEG from its target (was MOTOR_TEST_MAX_TILT_DEG = 10).
 # Scouts keep MOTOR_TEST_MAX_TILT_DEG; the driver's raw MAX_TILT_DEG cutoff stays.
 BALANCE_STOP_TILT_DEG = 30.0
+# Student-approved 2026-12-15 13:31: command-based speed feedback (no encoders).
+# v_est is the applied duty low-passed with time constant --v-tau; the target tilt
+# moves by -Kv * v_est, limited to +-BALANCE_MAX_SPEED_TILT_DEG.
+BALANCE_MAX_KV_DEG = 10.0
+BALANCE_MAX_SPEED_TILT_DEG = 3.0
+BALANCE_V_TAU_RANGE_S = (0.05, 2.0)
 
 
 def clamp(value, low, high, name="command"):

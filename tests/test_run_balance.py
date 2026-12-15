@@ -185,16 +185,21 @@ class RunBalanceTests(unittest.TestCase):
 
     def test_compensate_deadband_minimum_sign_and_cap(self):
         low, cap, band = limits.BALANCE_MIN_DUTY, limits.MOTOR_GROUND_BALANCE_MAX_DUTY, limits.BALANCE_DEADBAND_DEG
-        self.assertEqual(balance.compensate(.03, band*.9), 0.)
-        self.assertEqual(balance.compensate(-.03, -band*.9), 0.)
-        self.assertEqual(balance.compensate(0., 3.), 0.)
-        self.assertAlmostEqual(balance.compensate(.03, 2.), low+.03)
-        self.assertAlmostEqual(balance.compensate(-.03, -2.), -(low+.03))
-        self.assertEqual(balance.compensate(.9, 9.), cap)
-        self.assertEqual(balance.compensate(-.9, -9.), -cap)
+        kp = .03
+        self.assertEqual(balance.compensate(kp*band*.9, kp), 0.)
+        self.assertEqual(balance.compensate(-kp*band*.9, kp), 0.)
+        self.assertEqual(balance.compensate(0., kp), 0.)
+        self.assertAlmostEqual(balance.compensate(kp*band*1.1, kp), low+kp*band*1.1)
+        self.assertAlmostEqual(balance.compensate(.06, kp), low+.06)
+        self.assertAlmostEqual(balance.compensate(-.06, kp), -(low+.06))
+        self.assertEqual(balance.compensate(.9, kp), cap)
+        self.assertEqual(balance.compensate(-.9, kp), -cap)
         for bad in (float('nan'), float('inf')):
             with self.assertRaises(ValueError):
-                balance.compensate(bad, 1.)
+                balance.compensate(bad, kp)
+        for bad_kp in (0., -.01, float('nan')):
+            with self.assertRaises(ValueError):
+                balance.compensate(.06, bad_kp)
 
     def test_selected_min_duty_is_applied_and_logged(self):
         stream = io.StringIO()
@@ -214,7 +219,7 @@ class RunBalanceTests(unittest.TestCase):
                     target_deg=self.target, tau_s=self.tau, vbat=11.5, min_duty=value,
                     driver_factory=lambda: called.append(1), max_seconds=1.)
             with self.assertRaises(ValueError):
-                balance.compensate(.03, 2., value)
+                balance.compensate(.06, .03, value)
         self.assertEqual(called, [])
 
     def test_tau_changes_filtered_angle_and_is_logged(self):
@@ -238,6 +243,21 @@ class RunBalanceTests(unittest.TestCase):
                     target_deg=self.target, tau_s=tau, vbat=11.5, min_duty=.3,
                     driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
+
+    def test_fast_rotation_near_upright_still_drives(self):
+        # 1022 run: |angle| < 0.5 deg while gyro was +56..+93 dps gave zero duty.
+        # Alternating +-60 dps keeps the angle near +0.2 deg but the D request large.
+        def profile(i):
+            return (self.target+.2, 60. if i % 2 else -60.)
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(profile, kp=.03, kd=.001, seconds=.5, stream=stream,
+                                     min_duty=.3, tau=.5)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        rows = self.rows(stream)
+        self.assertTrue(all(abs(float(r['rel_deg'])) < limits.BALANCE_DEADBAND_DEG for r in rows))
+        self.assertGreater(record['nonzero_commands'], 10)
+        for r in rows[1:]:
+            self.assertEqual(float(r['u_comp']) > 0, float(r['u_request']) > 0)
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

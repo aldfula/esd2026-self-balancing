@@ -36,6 +36,8 @@ BALANCE_MAX_KD = 0.01
 # Outside the deadband a nonzero PD request becomes sign(u) * (min + |u|).
 # 2026-12-15: min is now chosen per run (--min-duty); this value is its ceiling.
 BALANCE_MIN_DUTY = 0.50
+# 2026-12-15: the deadband applies to the PD request, |u| < Kp * this value,
+# not to the angle alone, so fast rotation through upright still drives.
 BALANCE_DEADBAND_DEG = 0.5
 # Student-approved 2026-12-15 10:12: complementary filter time constant for the
 # balance loop is chosen per run (--tau) in [0.1, BALANCE_MAX_TAU_S] seconds.

@@ -9,7 +9,7 @@ inert. The loop runs at 30 Hz until one of these stops it, then commands zero:
   - Ctrl+C
   - BALANCE_MAX_SECONDS elapsed
   - any sensor, timing, filter or driver fault
-Outside BALANCE_DEADBAND_DEG a nonzero PD request u becomes
+Unless |u| < Kp * BALANCE_DEADBAND_DEG, a PD request u becomes
 sign(u) * (min_duty + |u|), clipped to MOTOR_GROUND_BALANCE_MAX_DUTY.
 min_duty is chosen per run with --min-duty, at most BALANCE_MIN_DUTY.
 Each pigpio command is a finite one-shot wave that ends Low, so the motors also
@@ -79,14 +79,18 @@ def validate_min_duty(value):
     return value
 
 
-def compensate(u_request, rel_deg, min_duty=limits.BALANCE_MIN_DUTY):
-    """Deadband around upright, then a minimum moving duty under the PD request."""
+def compensate(u_request, kp, min_duty=limits.BALANCE_MIN_DUTY):
+    """Deadband on the PD request, then a minimum moving duty under it.
+
+    The deadband is the request a pure Kp * BALANCE_DEADBAND_DEG tilt would make,
+    so a fast rotation through upright (large D term) still drives the wheels.
+    """
     u = finite_number(u_request, 'u_request')
-    rel = finite_number(rel_deg, 'rel_deg')
+    kp = finite_number(kp, 'kp')
     low, cap = validate_min_duty(min_duty), limits.MOTOR_GROUND_BALANCE_MAX_DUTY
-    if not 0 <= low < cap <= 1 or limits.BALANCE_DEADBAND_DEG < 0:
+    if not 0 <= low < cap <= 1 or limits.BALANCE_DEADBAND_DEG < 0 or kp <= 0:
         raise ValueError('invalid balance duty constants')
-    if abs(rel) < limits.BALANCE_DEADBAND_DEG or u == 0:
+    if abs(u) < kp * limits.BALANCE_DEADBAND_DEG or u == 0:
         return 0.
     return math.copysign(min(low + abs(u), cap), u)
 
@@ -123,7 +127,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
         min_duty=min_duty, min_duty_ceiling=limits.BALANCE_MIN_DUTY,
         min_duty_source='student_selected_per_run_unmeasured',
-        deadband_deg=limits.BALANCE_DEADBAND_DEG,
+        deadband_deg=limits.BALANCE_DEADBAND_DEG, deadband_basis='pd_request_vs_kp_times_deg',
+        deadband_request=kp * limits.BALANCE_DEADBAND_DEG,
         final_tilt_cutoff_deg=limits.MAX_TILT_DEG, vbat=vbat, vbat_source='manual_pre_run',
         gyro_bias=deepcopy(bias), body_pitch=deepcopy(body),
         control_ticks=0, nonzero_commands=0, i2c_err=0, stop_t=None, stop_errors=[])
@@ -183,7 +188,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                     writer.put(row)
                     break
                 terms = pd_terms(filtered, sample['gyro_dps'], kp=kp, kd=kd, target_deg=target_deg)
-                command = compensate(terms['u_request'], rel, min_duty)
+                command = compensate(terms['u_request'], kp, min_duty)
                 state = driver.update(command, command, sample['theta_deg'],
                                       sample_time_s=acquired, sensor_ok=True)
                 q = tuple(finite_number(x, 'quantized command') for x in state['last_quantized'])
@@ -272,7 +277,8 @@ def main():
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
-    print(f'Duty: 0 inside +-{limits.BALANCE_DEADBAND_DEG:g} deg, otherwise '
+    print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
+          f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print(f'Stops on filtered tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
           f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')

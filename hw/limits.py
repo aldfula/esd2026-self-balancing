@@ -78,6 +78,10 @@ BALANCE_V_TAU_RANGE_S = (0.05, 2.0)
 # --kp-knee degrees the slope becomes --kp-far (>= Kp); inside it Kp is unchanged.
 BALANCE_MAX_KP_FAR = 0.20
 BALANCE_KP_KNEE_RANGE_DEG = (0.5, 10.0)
+# Student-approved 2026-12-15 14:03: tilt-scheduled derivative gain. Beyond the
+# same knee the D gain ramps from Kd to --kd-far over BALANCE_KD_FAR_RAMP_DEG.
+BALANCE_MAX_KD_FAR = 0.03
+BALANCE_KD_FAR_RAMP_DEG = 1.0
 
 
 def clamp(value, low, high, name="command"):

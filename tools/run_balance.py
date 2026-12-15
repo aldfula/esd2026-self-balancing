@@ -50,7 +50,7 @@ FIELDS = ('t', 'tick', 'theta_deg', 'gyro_dps', 'wheel_l', 'wheel_r', 'u_l', 'u_
           'vbat', 'i2c_err', 'valid', 'error', 'read_s', 'compute_s',
           'theta_filtered_deg', 'rel_deg', 'dt_s', 'p_term', 'd_term',
           'i_term', 'u_request', 'u_comp', 'u_limited', 'accel_g', 'accel_gated',
-          'v_est', 'target_shift_deg', 'p_extra')
+          'v_est', 'target_shift_deg', 'p_extra', 'd_extra')
 
 
 def validate_ki(ki):
@@ -152,6 +152,22 @@ def scheduled_extra(error_deg, kp, kp_far, knee):
     return math.copysign((kp_far - kp) * excess, error_deg)
 
 
+def validate_kd_far(kd, kd_far):
+    kd_far = finite_number(kd_far, 'kd_far')
+    if kd_far != 0 and not kd <= kd_far <= limits.BALANCE_MAX_KD_FAR:
+        raise ValueError(f'kd_far must be 0 (off) or in [kd, {limits.BALANCE_MAX_KD_FAR}], got {kd_far}')
+    return kd_far
+
+
+def scheduled_d_extra(error_deg, gyro_dps, kd, kd_far, knee):
+    """Extra D beyond the knee, ramped in over BALANCE_KD_FAR_RAMP_DEG; zero when off."""
+    if kd_far == 0:
+        return 0.
+    excess = abs(finite_number(error_deg, 'error_deg')) - knee
+    weight = min(max(excess / limits.BALANCE_KD_FAR_RAMP_DEG, 0.), 1.)
+    return weight * (kd_far - kd) * finite_number(gyro_dps, 'gyro_dps')
+
+
 MIN_TAU_S = 0.1  # the validated ground PD reference value
 
 
@@ -193,7 +209,7 @@ def reference():
 
 def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty, ki=0.,
                 rate_hz=SAMPLE_RATE_HZ, target_offset_deg=0., accel_gate_g=0., kv=0., v_tau_s=.3,
-                kp_far=0., kp_knee_deg=2.,
+                kp_far=0., kp_knee_deg=2., kd_far=0.,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -210,6 +226,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     accel_gate_g = validate_accel_gate(accel_gate_g)
     kv, v_tau_s = validate_speed_feedback(kv, v_tau_s)
     kp_far, kp_knee_deg = validate_gain_schedule(kp, kp_far, kp_knee_deg)
+    kd_far = validate_kd_far(kd, kd_far)
     target_deg = reference_deg + target_offset_deg
     if finite_number(vbat, 'vbat') <= 0:
         raise ValueError('positive manual pre-run voltage required')
@@ -227,7 +244,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         reference_target_deg=reference_deg, target_offset_deg=target_offset_deg,
         accel_gate_g=accel_gate_g, accel_gated_ticks=0, kv_deg_per_duty=kv, v_tau_s=v_tau_s,
         speed_tilt_cap_deg=limits.BALANCE_MAX_SPEED_TILT_DEG, v_source='applied_duty_low_pass_no_encoder',
-        kp_far_duty_per_deg=kp_far, kp_knee_deg=kp_knee_deg,
+        kp_far_duty_per_deg=kp_far, kp_knee_deg=kp_knee_deg, kd_far_duty_per_dps=kd_far,
+        kd_far_ramp_deg=limits.BALANCE_KD_FAR_RAMP_DEG,
         i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=rate_hz, sensor_rate_hz=100., max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
@@ -306,7 +324,11 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                 terms = pd_terms(filtered, sample['gyro_dps'], kp=kp, kd=kd, target_deg=control_target)
                 extra = scheduled_extra(filtered - control_target, kp, kp_far, kp_knee_deg)
                 terms = dict(terms, p_term=terms['p_term'] + extra, u_request=terms['u_request'] + extra)
+                d_extra = scheduled_d_extra(filtered - control_target, sample['gyro_dps'], kd, kd_far,
+                                            kp_knee_deg)
+                terms = dict(terms, d_term=terms['d_term'] + d_extra, u_request=terms['u_request'] + d_extra)
                 row['p_extra'] = extra
+                row['d_extra'] = d_extra
                 i_term = integrate(i_term, ki, filtered - control_target, row['dt_s'])
                 terms = dict(terms, i_term=i_term, u_request=terms['u_request'] + i_term)
                 command = compensate(terms['u_request'], kp, min_duty)
@@ -353,9 +375,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
 
 
 def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ, offset=0.,
-                gate=0., kv=0., kp_far=0.):
+                gate=0., kv=0., kp_far=0., kd_far=0.):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-gate{gate:g}-kv{kv:g}-kf{kp_far:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-gate{gate:g}-kv{kv:g}-kf{kp_far:g}-kdf{kd_far:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -391,6 +413,9 @@ def main():
                         help=f'P slope beyond --kp-knee, 0 = off (default), Kp..{limits.BALANCE_MAX_KP_FAR}')
     parser.add_argument('--kp-knee', type=float, default=2.,
                         help=f'tilt where --kp-far starts [deg], within {limits.BALANCE_KP_KNEE_RANGE_DEG}')
+    parser.add_argument('--kd-far', type=float, default=0.,
+                        help=f'D gain beyond --kp-knee (ramped over {limits.BALANCE_KD_FAR_RAMP_DEG:g} deg), '
+                             f'0 = off (default), Kd..{limits.BALANCE_MAX_KD_FAR}')
     parser.add_argument('--kv', type=float, default=0.,
                         help=f'speed feedback: target tilt shift per unit of low-passed duty [deg], '
                              f'0 = off (default), at most {limits.BALANCE_MAX_KV_DEG}')
@@ -415,6 +440,7 @@ def main():
         gate = validate_accel_gate(args.accel_gate)
         kv, v_tau = validate_speed_feedback(args.kv, args.v_tau)
         kp_far, knee = validate_gain_schedule(kp, args.kp_far, args.kp_knee)
+        kd_far = validate_kd_far(kd, args.kd_far)
         min_duty = validate_min_duty(args.min_duty)
         if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
             raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
@@ -426,7 +452,7 @@ def main():
         tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {offset:+g}) tau={tau_s:g} s rate={rate_hz:g} Hz accel_gate={gate:g} g kv={kv:g} v_tau={v_tau:g} s kp_far={kp_far:g} knee={knee:g} deg')
+    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {offset:+g}) tau={tau_s:g} s rate={rate_hz:g} Hz accel_gate={gate:g} g kv={kv:g} v_tau={v_tau:g} s kp_far={kp_far:g} kd_far={kd_far:g} knee={knee:g} deg')
     print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
           f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
@@ -444,7 +470,8 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz, offset, gate, kv, kp_far)
+    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz, offset, gate, kv, kp_far,
+                         kd_far)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -462,7 +489,7 @@ def main():
                 with SMBus(1) as bus:
                     run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
                         rate_hz=rate_hz, target_offset_deg=offset, accel_gate_g=gate, kv=kv, v_tau_s=v_tau,
-                        kp_far=kp_far, kp_knee_deg=knee,
+                        kp_far=kp_far, kp_knee_deg=knee, kd_far=kd_far,
                         target_deg=reference_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
                         max_seconds=args.seconds,
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,

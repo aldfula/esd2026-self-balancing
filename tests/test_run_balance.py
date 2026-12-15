@@ -63,12 +63,12 @@ class RunBalanceTests(unittest.TestCase):
         self.wiring = load_gpio_config(ROOT / 'config/mdd3a_gpio.json')
         self.target, self.tau = balance.reference()
 
-    def unit_sample(self, angle, rate):
+    def unit_sample(self, angle, rate, scale=1.):
         up = [self.body['up_reference_sensor'][a] for a in 'xyz']
         axis = [self.body['pitch_axis_sensor'][a] for a in 'xyz']
         cross = [axis[1]*up[2]-axis[2]*up[1], axis[2]*up[0]-axis[0]*up[2], axis[0]*up[1]-axis[1]*up[0]]
         radians = math.radians(-angle)
-        accel = [u*math.cos(radians)+c*math.sin(radians) for u, c in zip(up, cross)]
+        accel = [scale*(u*math.cos(radians)+c*math.sin(radians)) for u, c in zip(up, cross)]
         gyro = [self.bias['bias_dps'][a]+x*rate for a, x in zip('xyz', axis)]
         raw = tuple(round(a*16384) for a in accel)+(0,)+tuple(round(g*131) for g in gyro)
         sample = convert_sample(struct.pack('>7h', *raw))
@@ -79,7 +79,7 @@ class RunBalanceTests(unittest.TestCase):
         return sample
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
-                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0.):
+                 min_duty=limits.BALANCE_MIN_DUTY, tau=None, ki=0., rate=30., offset=0., gate=0.):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -96,7 +96,8 @@ class RunBalanceTests(unittest.TestCase):
         stream = stream or io.StringIO()
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
             target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
-            min_duty=min_duty, ki=ki, rate_hz=rate, target_offset_deg=offset, driver_factory=factory,
+            min_duty=min_duty, ki=ki, rate_hz=rate, target_offset_deg=offset, accel_gate_g=gate,
+            driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
         return record, pi, drivers
@@ -394,6 +395,62 @@ class RunBalanceTests(unittest.TestCase):
         source = Path(balance.__file__).read_text()
         self.assertIn('target_deg=reference_deg, tau_s=tau_s', source)
         self.assertEqual(source.count('target_offset_deg=offset'), 1)
+
+    def test_accel_gate_off_matches_default_and_logs_magnitude(self):
+        streams = {}
+        for gate in (None, 0.):
+            stream = io.StringIO()
+            kwargs = {} if gate is None else dict(gate=gate)
+            record, _, _ = self.run_loop(lambda i: (self.target+1, 5.), kp=.03, kd=.001, seconds=.5,
+                                         stream=stream, min_duty=.2, tau=1., rate=50., **kwargs)
+            self.assertEqual(record['status'], 'stopped_time', record['reason'])
+            self.assertEqual(record['accel_gated_ticks'], 0)
+            streams[gate] = self.rows(stream)
+        for a, b in zip(streams[None], streams[0.]):
+            self.assertEqual(a['rel_deg'], b['rel_deg'])
+            self.assertEqual(a['accel_gated'], '0')
+            self.assertAlmostEqual(float(a['accel_g']), 1., places=3)
+
+    def test_accel_gate_skips_off_gravity_samples(self):
+        # Ticks 10-14: a +8 deg accel angle at 1.3 g (wheel acceleration), gyro zero.
+        def profile(i):
+            return (self.target+8, 0., 1.3) if 10 <= i < 15 else (self.target+.2, 0.)
+        peaks, gated = {}, {}
+        for gate in (0., .1):
+            stream = io.StringIO()
+            record, pi, drivers = self.run_loop(profile, kp=.03, kd=.001, seconds=1., stream=stream,
+                                                min_duty=.2, tau=1., rate=50., gate=gate)
+            self.assertEqual(record['status'], 'stopped_time', record['reason'])
+            self.assertEqual(record['accel_gate_g'], gate)
+            rows = self.rows(stream)
+            peaks[gate] = max(float(r['rel_deg']) for r in rows)
+            gated[gate] = [int(r['tick']) for r in rows if r['accel_gated'] == '1']
+            self.assert_stopped(pi, drivers)
+        self.assertEqual(gated[0.], [])
+        self.assertEqual(gated[.1], [9, 10, 11, 12, 13])
+        self.assertGreater(peaks[0.], .6)
+        self.assertLess(peaks[.1], .3)
+        self.assertGreater(peaks[0.], 3 * peaks[.1])
+
+    def test_gyro_only_update_is_exact_prediction(self):
+        from src.sensing.complementary import ComplementaryPitch
+        f = ComplementaryPitch(1., 50.)
+        f.update(1., 10., None)
+        self.assertAlmostEqual(f.update(30., 20., .02, accel_trusted=False), 1. + .5*(10.+20.)*.02)
+        g = ComplementaryPitch(1., 50.)
+        g.update(1., 10., None)
+        self.assertGreater(g.update(30., 20., .02), 1. + .5*(10.+20.)*.02)
+        with self.assertRaises(ValueError):
+            ComplementaryPitch(1., 50.).update(1., 0., None, accel_trusted=1)
+
+    def test_accel_gate_out_of_range_is_rejected_before_devices(self):
+        called = []
+        for gate in (-.01, limits.BALANCE_MAX_ACCEL_GATE_G + .01, float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.03, kd=.001,
+                    target_deg=self.target, tau_s=1., vbat=11.5, min_duty=.2, rate_hz=50.,
+                    accel_gate_g=gate, driver_factory=lambda: called.append(1), max_seconds=1.)
+        self.assertEqual(called, [])
 
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),

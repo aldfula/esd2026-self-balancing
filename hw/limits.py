@@ -55,6 +55,10 @@ BALANCE_MAX_RATE_HZ = 50.0
 # supported-pose reference (+4.089 deg) by --target-offset within +-this value.
 # The start gate and the tilt stop are centred on the shifted target.
 BALANCE_MAX_TARGET_OFFSET_DEG = 2.0
+# Student-approved 2026-12-15 12:13: optional accelerometer magnitude gate for
+# the balance loop (--accel-gate). When | |a| - 1 g | exceeds the gate the
+# complementary filter skips the accelerometer correction for that sample.
+BALANCE_MAX_ACCEL_GATE_G = 0.5
 
 
 def clamp(value, low, high, name="command"):

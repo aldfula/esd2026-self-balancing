@@ -49,7 +49,7 @@ TOKEN = 'START_BALANCE'
 FIELDS = ('t', 'tick', 'theta_deg', 'gyro_dps', 'wheel_l', 'wheel_r', 'u_l', 'u_r',
           'vbat', 'i2c_err', 'valid', 'error', 'read_s', 'compute_s',
           'theta_filtered_deg', 'rel_deg', 'dt_s', 'p_term', 'd_term',
-          'i_term', 'u_request', 'u_comp', 'u_limited')
+          'i_term', 'u_request', 'u_comp', 'u_limited', 'accel_g', 'accel_gated')
 
 
 def validate_ki(ki):
@@ -94,6 +94,17 @@ def validate_target_offset(value):
     return value
 
 
+def validate_accel_gate(value):
+    value = finite_number(value, 'accel_gate_g')
+    if not 0 <= value <= limits.BALANCE_MAX_ACCEL_GATE_G:
+        raise ValueError(f'accel gate must be in [0, {limits.BALANCE_MAX_ACCEL_GATE_G}] g, got {value}')
+    return value
+
+
+def accel_magnitude(sample):
+    return math.sqrt(sum(finite_number(sample[f'a{axis}_g'], 'accel') ** 2 for axis in 'xyz'))
+
+
 MIN_TAU_S = 0.1  # the validated ground PD reference value
 
 
@@ -134,7 +145,7 @@ def reference():
 
 
 def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty, ki=0.,
-                rate_hz=SAMPLE_RATE_HZ, target_offset_deg=0.,
+                rate_hz=SAMPLE_RATE_HZ, target_offset_deg=0., accel_gate_g=0.,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -148,6 +159,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     tau_s = validate_tau(tau_s)
     reference_deg = finite_number(target_deg, 'target_deg')
     target_offset_deg = validate_target_offset(target_offset_deg)
+    accel_gate_g = validate_accel_gate(accel_gate_g)
     target_deg = reference_deg + target_offset_deg
     if finite_number(vbat, 'vbat') <= 0:
         raise ValueError('positive manual pre-run voltage required')
@@ -161,6 +173,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     record.update(schema=SCHEMA, status='running', reason='', balance_validated=False,
         kp_duty_per_deg=kp, kd_duty_per_dps=kd, ki_duty_per_deg_s=ki,
         reference_target_deg=reference_deg, target_offset_deg=target_offset_deg,
+        accel_gate_g=accel_gate_g, accel_gated_ticks=0,
         i_duty_cap=limits.BALANCE_MAX_I_DUTY, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=rate_hz, sensor_rate_hz=100., max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, stop_tilt_basis='filtered_only', duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
@@ -215,7 +228,13 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
                 row.update(t=acquired - epoch, read_s=acquired - before,
                            theta_deg=sample['theta_deg'], gyro_dps=sample['gyro_dps'])
                 dt = None if previous is None else acquired - previous
-                filtered = fusion.update(sample['theta_deg'], sample['gyro_dps'], dt)
+                magnitude = accel_magnitude(sample)
+                gated = accel_gate_g > 0 and dt is not None and abs(magnitude - 1.) > accel_gate_g
+                row.update(accel_g=magnitude, accel_gated=int(gated))
+                filtered = fusion.update(sample['theta_deg'], sample['gyro_dps'], dt,
+                                         accel_trusted=not gated)
+                if gated:
+                    record['accel_gated_ticks'] += 1
                 rel = filtered - target_deg
                 row.update(theta_filtered_deg=filtered, rel_deg=rel, dt_s=0. if dt is None else dt)
                 raw_rel = sample['theta_deg'] - target_deg
@@ -272,9 +291,10 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     return record
 
 
-def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ, offset=0.):
+def next_output(directory, stamp, kp, kd, min_duty, tau_s, ki=0., rate_hz=SAMPLE_RATE_HZ, offset=0.,
+                gate=0.):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-ki{ki:g}-min{min_duty:g}-tau{tau_s:g}-{rate_hz:g}hz-off{offset:g}-gate{gate:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -306,6 +326,9 @@ def main():
                         help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
     parser.add_argument('--tau', type=float, required=True,
                         help=f'complementary filter time constant [s], {MIN_TAU_S} <= tau <= {limits.BALANCE_MAX_TAU_S}')
+    parser.add_argument('--accel-gate', type=float, default=0.,
+                        help=f'skip the accel correction when ||a|-1 g| exceeds this [g], '
+                             f'0 = off (default), at most {limits.BALANCE_MAX_ACCEL_GATE_G}')
     parser.add_argument('--target-offset', type=float, default=0.,
                         help=f'shift of the upright target from the reference [deg], '
                              f'within +-{limits.BALANCE_MAX_TARGET_OFFSET_DEG} (default 0)')
@@ -319,6 +342,7 @@ def main():
         ki = validate_ki(args.ki)
         rate_hz = validate_loop_rate(args.rate)
         offset = validate_target_offset(args.target_offset)
+        gate = validate_accel_gate(args.accel_gate)
         min_duty = validate_min_duty(args.min_duty)
         if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
             raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
@@ -330,7 +354,7 @@ def main():
         tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {offset:+g}) tau={tau_s:g} s rate={rate_hz:g} Hz')
+    print(f'Continuous balance: Kp={kp:g} Kd={kd:g} Ki={ki:g} (|I| <= {limits.BALANCE_MAX_I_DUTY:g}) target={target_deg:+.3f} deg (reference {reference_deg:+.3f} offset {offset:+g}) tau={tau_s:g} s rate={rate_hz:g} Hz accel_gate={gate:g} g')
     print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
           f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
@@ -348,7 +372,7 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz, offset)
+    output = next_output(directory, stamp, kp, kd, min_duty, tau_s, ki, rate_hz, offset, gate)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -365,7 +389,7 @@ def main():
             try:
                 with SMBus(1) as bus:
                     run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd, ki=ki,
-                        rate_hz=rate_hz, target_offset_deg=offset,
+                        rate_hz=rate_hz, target_offset_deg=offset, accel_gate_g=gate,
                         target_deg=reference_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
                         max_seconds=args.seconds,
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,

@@ -35,12 +35,15 @@ class ComplementaryPitch:
         self.alpha = None
         self.faulted = False
 
-    def update(self, accel_deg, gyro_dps, dt_s, *, sensor_ok=True):
+    def update(self, accel_deg, gyro_dps, dt_s, *, sensor_ok=True, accel_trusted=True):
+        """accel_trusted=False skips the accelerometer correction for this sample."""
         if self.faulted:
             raise ValueError("pitch filter fault is latched")
         try:
             if sensor_ok is not True:
                 raise ValueError("invalid sensor sample")
+            if type(accel_trusted) is not bool:
+                raise ValueError("accel_trusted must be a bool")
             accel = finite_number(accel_deg, "accel_deg")
             rate = finite_number(gyro_dps, "gyro_dps")
             if abs(accel) > 180:
@@ -60,8 +63,11 @@ class ComplementaryPitch:
                 predicted = self.angle_deg + 0.5 * (self.previous_rate_dps + rate) * dt
                 if not math.isfinite(predicted):
                     raise ValueError("nonfinite pitch prediction")
-                innovation = wrap_degrees(accel - predicted)
-                angle = wrap_degrees(predicted + (1.0 - alpha) * innovation)
+                if accel_trusted:
+                    innovation = wrap_degrees(accel - predicted)
+                    angle = wrap_degrees(predicted + (1.0 - alpha) * innovation)
+                else:
+                    angle = wrap_degrees(predicted)
             self.angle_deg = angle
             self.previous_rate_dps = rate
             self.alpha = alpha

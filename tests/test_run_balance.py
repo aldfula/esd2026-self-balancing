@@ -19,18 +19,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FakeSensor:
-    """Returns a scripted (angle, rate) per read; index -> (deg, dps) or an exception."""
+    """Returns a scripted (angle, rate) per read; index -> (deg, dps) or an exception.
+
+    Models the MPU6050 100 Hz DATA_RDY flag: a read clears it, and a read less
+    than one 10 ms sensor period after the previous one finds no fresh sample.
+    """
+
+    PERIOD_S = .010
 
     def __init__(self, pi, physical, profile):
         self.pi = pi
         self.physical = physical
         self.profile = profile
         self.reads = 0
+        self.last_read = None
 
     def configure(self, sleep):
         return {}
 
     def read(self):
+        now = self.pi.clock.value
+        if self.last_read is not None and now - self.last_read < self.PERIOD_S:
+            raise ValueError('no fresh DATA_RDY sample')
+        self.last_read = now
         index = self.reads
         self.reads += 1
         self.pi.advance_us(1000)
@@ -251,6 +262,17 @@ class RunBalanceTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-B', 'tools/check_log.py', str(path), '--rate', '30'],
                                 cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_first_tick_waits_for_a_fresh_sensor_sample(self):
+        record, _, _ = self.run_loop(lambda i: (self.target+.2, 0.), seconds=.5)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['control_ticks'], 15)
+
+    def test_fake_sensor_rejects_back_to_back_reads(self):
+        sensor = FakeSensor(FakePi(Clock()), self.unit_sample, lambda i: (self.target, 0.))
+        sensor.read()
+        with self.assertRaisesRegex(ValueError, 'DATA_RDY'):
+            sensor.read()
 
     def test_import_and_help_are_inert(self):
         result = subprocess.run([sys.executable, '-B', '-c',

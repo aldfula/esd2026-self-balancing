@@ -141,7 +141,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
             raise ValueError(f'start angle {start_rel:+.2f} deg is outside +-{start_tilt:g} deg')
         driver.arm(student_present=True)
         notify('BALANCE_RUNNING: release the support. Ctrl+C stops.')
-        epoch = clock()
+        # The probe read cleared DATA_RDY; wait one control period for a fresh sample.
+        epoch = clock() + 1 / SAMPLE_RATE_HZ
         previous = None
         for tick in range(round(seconds * SAMPLE_RATE_HZ)):
             delay = epoch + tick / SAMPLE_RATE_HZ - clock()

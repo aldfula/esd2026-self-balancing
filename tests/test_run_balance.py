@@ -152,18 +152,63 @@ class RunBalanceTests(unittest.TestCase):
         self.assertLess(float(last['u_l']), 0)
 
     def test_duty_never_exceeds_cap(self):
-        # Probe upright, then a request above the 60% cap: .05*~9deg + .01*30dps > .6.
+        # Probe upright, then min duty + a large PD request: .5 + (.05*6 + .01*30) > .8 cap.
         stream = io.StringIO()
         record, _, _ = self.run_loop(lambda i: (self.target, 0.) if i == 0 else (self.target+6, 30.),
                                      kp=limits.BALANCE_MAX_KP, kd=limits.BALANCE_MAX_KD,
                                      seconds=.5, stream=stream)
         self.assertEqual(record['status'], 'stopped_time', record['reason'])
-        rows = stream.getvalue().splitlines()
-        header = rows[0].split(',')
-        parsed = [dict(zip(header, r.split(','))) for r in rows[1:]]
-        self.assertGreater(max(float(r['u_request']) for r in parsed), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+        parsed = self.rows(stream)
+        self.assertGreater(max(limits.BALANCE_MIN_DUTY + float(r['u_request']) for r in parsed),
+                           limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
         duties = [abs(float(r['u_l'])) for r in parsed]
         self.assertAlmostEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+        self.assertLessEqual(max(duties), limits.MOTOR_GROUND_BALANCE_MAX_DUTY)
+
+    def rows(self, stream):
+        lines = stream.getvalue().splitlines()
+        header = lines[0].split(',')
+        return [dict(zip(header, line.split(','))) for line in lines[1:]]
+
+    def test_compensate_deadband_minimum_sign_and_cap(self):
+        low, cap, band = limits.BALANCE_MIN_DUTY, limits.MOTOR_GROUND_BALANCE_MAX_DUTY, limits.BALANCE_DEADBAND_DEG
+        self.assertEqual(balance.compensate(.03, band*.9), 0.)
+        self.assertEqual(balance.compensate(-.03, -band*.9), 0.)
+        self.assertEqual(balance.compensate(0., 3.), 0.)
+        self.assertAlmostEqual(balance.compensate(.03, 2.), low+.03)
+        self.assertAlmostEqual(balance.compensate(-.03, -2.), -(low+.03))
+        self.assertEqual(balance.compensate(.9, 9.), cap)
+        self.assertEqual(balance.compensate(-.9, -9.), -cap)
+        for bad in (float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                balance.compensate(bad, 1.)
+
+    def test_inside_deadband_sends_no_motion(self):
+        record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),
+                                            seconds=.5)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['control_ticks'], 15)
+        self.assertEqual(record['nonzero_commands'], 0)
+        self.assertEqual(pi.sent, [])
+        self.assert_stopped(pi, drivers)
+
+    def test_outside_deadband_applies_at_least_min_duty(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target+2, 0.), seconds=.5, stream=stream)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        parsed = self.rows(stream)
+        duties = [float(r['u_l']) for r in parsed]
+        self.assertTrue(all(limits.BALANCE_MIN_DUTY - .001 <= d <= limits.MOTOR_GROUND_BALANCE_MAX_DUTY
+                            for d in duties), duties)
+        self.assertTrue(all(abs(float(r['u_comp']) - (limits.BALANCE_MIN_DUTY + float(r['u_request']))) < 1e-9
+                            for r in parsed))
+
+    def test_tilt_stop_reason_names_raw_and_filtered(self):
+        def profile(i):
+            return (self.target+2, 0.) if i < 10 else (self.target+limits.MOTOR_TEST_MAX_TILT_DEG+5, 0.)
+        record, _, _ = self.run_loop(profile, seconds=5.0)
+        self.assertIn('raw +', record['reason'])
+        self.assertIn('filtered', record['reason'])
 
     def test_gain_and_time_caps_rejected_before_devices(self):
         called = []

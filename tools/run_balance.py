@@ -7,6 +7,8 @@ inert. The loop runs at 30 Hz until one of these stops it, then commands zero:
   - Ctrl+C
   - BALANCE_MAX_SECONDS elapsed
   - any sensor, timing, filter or driver fault
+Outside BALANCE_DEADBAND_DEG a nonzero PD request u becomes
+sign(u) * (BALANCE_MIN_DUTY + |u|), clipped to MOTOR_GROUND_BALANCE_MAX_DUTY.
 Each pigpio command is a finite one-shot wave that ends Low, so the motors also
 stop within one wave window if this process stalls. This is a look-and-see run,
 not a pre-registered experiment; do not cite it as a performance result.
@@ -19,6 +21,7 @@ import argparse
 from copy import deepcopy
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import statistics
 import subprocess
@@ -43,7 +46,7 @@ TOKEN = 'START_BALANCE'
 FIELDS = ('t', 'tick', 'theta_deg', 'gyro_dps', 'wheel_l', 'wheel_r', 'u_l', 'u_r',
           'vbat', 'i2c_err', 'valid', 'error', 'read_s', 'compute_s',
           'theta_filtered_deg', 'rel_deg', 'dt_s', 'p_term', 'd_term',
-          'u_request', 'u_limited')
+          'u_request', 'u_comp', 'u_limited')
 
 
 def validate_gains(kp, kd):
@@ -54,6 +57,18 @@ def validate_gains(kp, kd):
     if not 0 <= kd <= limits.BALANCE_MAX_KD:
         raise ValueError(f'kd must be in [0, {limits.BALANCE_MAX_KD}], got {kd}')
     return kp, kd
+
+
+def compensate(u_request, rel_deg):
+    """Deadband around upright, then a minimum moving duty under the PD request."""
+    u = finite_number(u_request, 'u_request')
+    rel = finite_number(rel_deg, 'rel_deg')
+    low, cap = limits.BALANCE_MIN_DUTY, limits.MOTOR_GROUND_BALANCE_MAX_DUTY
+    if not 0 <= low < cap <= 1 or limits.BALANCE_DEADBAND_DEG < 0:
+        raise ValueError('invalid balance duty constants')
+    if abs(rel) < limits.BALANCE_DEADBAND_DEG or u == 0:
+        return 0.
+    return math.copysign(min(low + abs(u), cap), u)
 
 
 def reference():
@@ -84,6 +99,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
         kp_duty_per_deg=kp, kd_duty_per_dps=kd, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=SAMPLE_RATE_HZ, max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
+        min_duty=limits.BALANCE_MIN_DUTY, min_duty_source='student_provided_unmeasured',
+        deadband_deg=limits.BALANCE_DEADBAND_DEG,
         final_tilt_cutoff_deg=limits.MAX_TILT_DEG, vbat=vbat, vbat_source='manual_pre_run',
         gyro_bias=deepcopy(bias), body_pitch=deepcopy(body),
         control_ticks=0, nonzero_commands=0, i2c_err=0, stop_t=None, stop_errors=[])
@@ -132,18 +149,21 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
                 filtered = fusion.update(sample['theta_deg'], sample['gyro_dps'], dt)
                 rel = filtered - target_deg
                 row.update(theta_filtered_deg=filtered, rel_deg=rel, dt_s=0. if dt is None else dt)
-                if max(abs(rel), abs(sample['theta_deg'] - target_deg)) > stop_tilt:
+                raw_rel = sample['theta_deg'] - target_deg
+                if max(abs(rel), abs(raw_rel)) > stop_tilt:
                     record.update(status='stopped_tilt',
-                                  reason=f'tilt {rel:+.2f} deg beyond +-{stop_tilt:g} deg')
+                                  reason=f'tilt beyond +-{stop_tilt:g} deg '
+                                         f'(raw {raw_rel:+.2f}, filtered {rel:+.2f})')
                     row['compute_s'] = clock() - acquired
                     times.append(row['t'])
                     writer.put(row)
                     break
                 terms = pd_terms(filtered, sample['gyro_dps'], kp=kp, kd=kd, target_deg=target_deg)
-                state = driver.update(terms['u_request'], terms['u_request'], sample['theta_deg'],
+                command = compensate(terms['u_request'], rel)
+                state = driver.update(command, command, sample['theta_deg'],
                                       sample_time_s=acquired, sensor_ok=True)
                 q = tuple(finite_number(x, 'quantized command') for x in state['last_quantized'])
-                row.update(terms, u_limited=state['last_limited'][0], u_l=q[0], u_r=q[1],
+                row.update(terms, u_comp=command, u_limited=state['last_limited'][0], u_l=q[0], u_r=q[1],
                            compute_s=clock() - acquired)
                 if any(q):
                     record['nonzero_commands'] += 1
@@ -222,6 +242,8 @@ def main():
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
+    print(f'Duty: 0 inside +-{limits.BALANCE_DEADBAND_DEG:g} deg, otherwise '
+          f'{limits.BALANCE_MIN_DUTY:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print(f'Stops on tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
           f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print('Floor, fall restraint attached, 2 m clear, power cutoff within reach, pigpiod active.')

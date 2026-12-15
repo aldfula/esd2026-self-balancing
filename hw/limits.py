@@ -19,7 +19,7 @@ MOTOR_TEST_START_TILT_DEG = 5.0
 MOTOR_TEST_MAX_TILT_DEG = 10.0
 MOTOR_GROUND_RELEASE_TILT_DEG = 2.0
 MOTOR_GROUND_RELEASE_WAIT_S = 2.0
-MOTOR_GROUND_BALANCE_MAX_DUTY = 0.60
+MOTOR_GROUND_BALANCE_MAX_DUTY = 0.80
 MOTOR_GROUND_BALANCE_MAX_SECONDS = 2.0
 MOTOR_GROUND_BALANCE_RECOVERY_S = 0.30
 MOTOR_GROUND_BALANCE_UPRIGHT_HOLD_S = 0.30
@@ -31,6 +31,11 @@ MOTOR_GROUND_BALANCE_DISTURBANCE_MARGIN_S = 0.50
 BALANCE_MAX_SECONDS = 30.0
 BALANCE_MAX_KP = 0.05
 BALANCE_MAX_KD = 0.01
+# Student-approved 2026-12-15 09:39: ground-balance duty cap raised 0.60 -> 0.80
+# above. Minimum moving duty 0.50 is a student-provided value, not yet measured.
+# Outside the deadband a nonzero PD request becomes sign(u) * (MIN + |u|).
+BALANCE_MIN_DUTY = 0.50
+BALANCE_DEADBAND_DEG = 0.5
 
 
 def clamp(value, low, high, name="command"):

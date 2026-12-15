@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, MagicMock, patch
 
+from hw.limits import MOTOR_GROUND_BALANCE_MAX_DUTY
 from hw.mdd3a_gpio import MDD3AGPIO,load_gpio_config
 from src.control.pd_motor_scout import GROUND_BALANCE_SCHEMA, GROUND_SCHEMA, PDScout,load_config,validate_config
 from src.sensing.imu_calib import (load_body_pitch,load_gyro_bias,convert_sample)
@@ -438,7 +439,7 @@ class PDScoutTests(unittest.TestCase):
         path = self.check_cli_candidate('ground-balance',.015,None)
         record = json.loads(Path(str(path)+'.json').read_text())
         self.assertEqual(record['schema'],scout.GROUND_BALANCE_LOG_SCHEMA)
-        self.assertEqual(record['limits']['MOTOR_MAX_DUTY'],.60)
+        self.assertEqual(record['limits']['MOTOR_MAX_DUTY'],MOTOR_GROUND_BALANCE_MAX_DUTY)
         self.assertEqual(record['limits']['MOTOR_TEST_MAX_SECONDS'],2.)
         self.assertLess(record['release_trigger_t'],record['initial_recovery_t'])
         self.assertLess(record['initial_recovery_t'],record['disturbance_ready_t'])
@@ -466,7 +467,9 @@ class PDScoutTests(unittest.TestCase):
                 self.assertTrue(record['driver_end']['zero_command_confirmed'])
                 self.assertFalse(any(pi.state.values()))
 
-    def test_ground_balance_saturates_pd_at_exact_cap_before_stale_sensor_stop(self):
+    def test_ground_balance_passes_large_pd_request_below_cap_before_stale_sensor_stop(self):
+        # With the fixed scout gains and the 250 dps gyro range the request stays
+        # below the 0.80 cap; cap saturation is covered in test_run_balance.py.
         config = load_config(ROOT/'config/pd_motor_scout_ground_balance.json')
         for direction in (-1,1):
             with self.subTest(direction=direction):
@@ -483,9 +486,14 @@ class PDScoutTests(unittest.TestCase):
                 self.assertIn('no fresh data_rdy',record['reason'].lower())
                 self.assertEqual(len(reads),39)
                 self.assertEqual(len(pi.sent),2)
-                self.assertEqual(active[-1]['saturated'],'1')
-                self.assertEqual((float(active[-1]['u_l']),float(active[-1]['u_r'])),(direction*.6,)*2)
-                audit_wave(pi.sent[-1],direction*.6,direction*.6)
+                last=active[-1]
+                self.assertEqual(last['saturated'],'0')
+                self.assertEqual(float(last['u_limited']),float(last['u_request']))
+                self.assertGreater(direction*float(last['u_request']),.5)
+                self.assertLess(abs(float(last['u_request'])),MOTOR_GROUND_BALANCE_MAX_DUTY)
+                self.assertEqual(float(last['u_l']),float(last['u_r']))
+                self.assertGreater(direction*float(last['u_l']),.5)
+                audit_wave(pi.sent[-1],float(last['u_l']),float(last['u_r']))
                 self.assertTrue(record['driver_end']['zero_command_confirmed'])
                 self.assertFalse(any(pi.state.values()))
 

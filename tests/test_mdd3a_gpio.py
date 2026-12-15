@@ -263,11 +263,11 @@ class GPIOTests(unittest.TestCase):
 
     def test_ground_balance_has_its_own_bidirectional_cap(self):
         driver,pi,clock=self.driver(ground_balance=True)
-        self.assertEqual(driver.snapshot()['ground_balance_duty_cap'],.60)
+        self.assertEqual(driver.snapshot()['ground_balance_duty_cap'],.80)
         driver.arm(student_present=True)
         state=driver.update(.9,-.9,0,sample_time_s=clock(),sensor_ok=True)
-        self.assertEqual(state['last_quantized'],(.60,-.60))
-        audit_wave(pi.sent[-1],.60,-.60)
+        self.assertEqual(state['last_quantized'],(.80,-.80))
+        audit_wave(pi.sent[-1],.80,-.80)
         self.assertTrue(driver.close()['zero_command_confirmed'])
 
         default,pi,clock=self.driver()

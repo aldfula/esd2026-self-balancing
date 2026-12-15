@@ -33,7 +33,8 @@ BALANCE_MAX_KP = 0.05
 BALANCE_MAX_KD = 0.01
 # Student-approved 2026-12-15 09:39: ground-balance duty cap raised 0.60 -> 0.80
 # above. Minimum moving duty 0.50 is a student-provided value, not yet measured.
-# Outside the deadband a nonzero PD request becomes sign(u) * (MIN + |u|).
+# Outside the deadband a nonzero PD request becomes sign(u) * (min + |u|).
+# 2026-12-15: min is now chosen per run (--min-duty); this value is its ceiling.
 BALANCE_MIN_DUTY = 0.50
 BALANCE_DEADBAND_DEG = 0.5
 

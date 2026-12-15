@@ -67,7 +67,8 @@ class RunBalanceTests(unittest.TestCase):
             sample[f'g{a}_dps'] = v
         return sample
 
-    def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None):
+    def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
+                 min_duty=limits.BALANCE_MIN_DUTY):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -82,7 +83,7 @@ class RunBalanceTests(unittest.TestCase):
 
         stream = stream or io.StringIO()
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
-            target_deg=self.target, tau_s=self.tau, vbat=11.5, driver_factory=factory,
+            target_deg=self.target, tau_s=self.tau, vbat=11.5, min_duty=min_duty, driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
         return record, pi, drivers
@@ -183,6 +184,27 @@ class RunBalanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 balance.compensate(bad, 1.)
 
+    def test_selected_min_duty_is_applied_and_logged(self):
+        stream = io.StringIO()
+        record, _, _ = self.run_loop(lambda i: (self.target+2, 0.), seconds=.5, stream=stream, min_duty=.3)
+        self.assertEqual(record['status'], 'stopped_time', record['reason'])
+        self.assertEqual(record['min_duty'], .3)
+        for r in self.rows(stream):
+            self.assertAlmostEqual(float(r['u_comp']), .3 + float(r['u_request']))
+            self.assertLess(float(r['u_l']), limits.BALANCE_MIN_DUTY)
+            self.assertGreaterEqual(float(r['u_l']), .3 - .001)
+
+    def test_min_duty_above_ceiling_or_invalid_is_rejected_before_devices(self):
+        called = []
+        for value in (limits.BALANCE_MIN_DUTY + .01, -.01, float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.015, kd=.002,
+                    target_deg=self.target, tau_s=self.tau, vbat=11.5, min_duty=value,
+                    driver_factory=lambda: called.append(1), max_seconds=1.)
+            with self.assertRaises(ValueError):
+                balance.compensate(.03, 2., value)
+        self.assertEqual(called, [])
+
     def test_inside_deadband_sends_no_motion(self):
         record, pi, drivers = self.run_loop(lambda i: (self.target+limits.BALANCE_DEADBAND_DEG*.4, 0.),
                                             seconds=.5)
@@ -217,7 +239,7 @@ class RunBalanceTests(unittest.TestCase):
                                 (.01, 0., limits.BALANCE_MAX_SECONDS+1), (float('nan'), 0., 1.)):
             with self.assertRaises(ValueError):
                 balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=kp, kd=kd,
-                    target_deg=self.target, tau_s=self.tau, vbat=11.5,
+                    target_deg=self.target, tau_s=self.tau, vbat=11.5, min_duty=.3,
                     driver_factory=lambda: called.append(1), max_seconds=seconds)
         self.assertEqual(called, [])
 

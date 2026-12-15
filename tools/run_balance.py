@@ -8,13 +8,14 @@ inert. The loop runs at 30 Hz until one of these stops it, then commands zero:
   - BALANCE_MAX_SECONDS elapsed
   - any sensor, timing, filter or driver fault
 Outside BALANCE_DEADBAND_DEG a nonzero PD request u becomes
-sign(u) * (BALANCE_MIN_DUTY + |u|), clipped to MOTOR_GROUND_BALANCE_MAX_DUTY.
+sign(u) * (min_duty + |u|), clipped to MOTOR_GROUND_BALANCE_MAX_DUTY.
+min_duty is chosen per run with --min-duty, at most BALANCE_MIN_DUTY.
 Each pigpio command is a finite one-shot wave that ends Low, so the motors also
 stop within one wave window if this process stalls. This is a look-and-see run,
 not a pre-registered experiment; do not cite it as a performance result.
 
 Run from the repository root:
-  python3 -B -m tools.run_balance --kp 0.015 --kd 0.002
+  python3 -B -m tools.run_balance --kp 0.015 --kd 0.002 --min-duty 0.3
 """
 
 import argparse
@@ -59,11 +60,18 @@ def validate_gains(kp, kd):
     return kp, kd
 
 
-def compensate(u_request, rel_deg):
+def validate_min_duty(value):
+    value = finite_number(value, 'min_duty')
+    if not 0 <= value <= limits.BALANCE_MIN_DUTY:
+        raise ValueError(f'min_duty must be in [0, {limits.BALANCE_MIN_DUTY}], got {value}')
+    return value
+
+
+def compensate(u_request, rel_deg, min_duty=limits.BALANCE_MIN_DUTY):
     """Deadband around upright, then a minimum moving duty under the PD request."""
     u = finite_number(u_request, 'u_request')
     rel = finite_number(rel_deg, 'rel_deg')
-    low, cap = limits.BALANCE_MIN_DUTY, limits.MOTOR_GROUND_BALANCE_MAX_DUTY
+    low, cap = validate_min_duty(min_duty), limits.MOTOR_GROUND_BALANCE_MAX_DUTY
     if not 0 <= low < cap <= 1 or limits.BALANCE_DEADBAND_DEG < 0:
         raise ValueError('invalid balance duty constants')
     if abs(rel) < limits.BALANCE_DEADBAND_DEG or u == 0:
@@ -77,7 +85,7 @@ def reference():
     return config['pd']['target_deg'], config['tau_s']
 
 
-def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
+def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, min_duty,
                 driver_factory, clock=time.monotonic, sleep=time.sleep, notify=print,
                 metadata=None, max_seconds=None, countdown_seconds=COUNTDOWN_SECONDS):
     """All device dependencies are injected; PC tests pass fakes only."""
@@ -85,6 +93,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
     if bias['bias_dps'] != body['gyro_bias_dps']:
         raise ValueError('body/gyro bias mismatch')
     kp, kd = validate_gains(kp, kd)
+    min_duty = validate_min_duty(min_duty)
     target_deg = finite_number(target_deg, 'target_deg')
     if finite_number(vbat, 'vbat') <= 0:
         raise ValueError('positive manual pre-run voltage required')
@@ -99,7 +108,8 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
         kp_duty_per_deg=kp, kd_duty_per_dps=kd, target_deg=target_deg, tau_s=fusion.tau_s,
         rate_hz=SAMPLE_RATE_HZ, max_seconds=seconds, stop_tilt_deg=stop_tilt,
         start_tilt_deg=start_tilt, duty_cap=limits.MOTOR_GROUND_BALANCE_MAX_DUTY,
-        min_duty=limits.BALANCE_MIN_DUTY, min_duty_source='student_provided_unmeasured',
+        min_duty=min_duty, min_duty_ceiling=limits.BALANCE_MIN_DUTY,
+        min_duty_source='student_selected_per_run_unmeasured',
         deadband_deg=limits.BALANCE_DEADBAND_DEG,
         final_tilt_cutoff_deg=limits.MAX_TILT_DEG, vbat=vbat, vbat_source='manual_pre_run',
         gyro_bias=deepcopy(bias), body_pitch=deepcopy(body),
@@ -159,7 +169,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
                     writer.put(row)
                     break
                 terms = pd_terms(filtered, sample['gyro_dps'], kp=kp, kd=kd, target_deg=target_deg)
-                command = compensate(terms['u_request'], rel)
+                command = compensate(terms['u_request'], rel, min_duty)
                 state = driver.update(command, command, sample['theta_deg'],
                                       sample_time_s=acquired, sensor_ok=True)
                 q = tuple(finite_number(x, 'quantized command') for x in state['last_quantized'])
@@ -201,9 +211,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat,
     return record
 
 
-def next_output(directory, stamp, kp, kd):
+def next_output(directory, stamp, kp, kd, min_duty):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-min{min_duty:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -228,11 +238,14 @@ def main():
                         help=f'duty per deg, 0 < kp <= {limits.BALANCE_MAX_KP}')
     parser.add_argument('--kd', type=float, required=True,
                         help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
+    parser.add_argument('--min-duty', type=float, required=True,
+                        help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
     parser.add_argument('--seconds', type=float, default=limits.BALANCE_MAX_SECONDS,
                         help=f'run time, at most {limits.BALANCE_MAX_SECONDS:g} s')
     args = parser.parse_args()
     try:
         kp, kd = validate_gains(args.kp, args.kd)
+        min_duty = validate_min_duty(args.min_duty)
         if not 0 < args.seconds <= limits.BALANCE_MAX_SECONDS:
             raise ValueError('seconds exceeds BALANCE_MAX_SECONDS')
         bias = load_gyro_bias(ROOT / 'config/imu_gyro_bias.json')
@@ -243,7 +256,7 @@ def main():
         parser.error(str(exc))
     print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
     print(f'Duty: 0 inside +-{limits.BALANCE_DEADBAND_DEG:g} deg, otherwise '
-          f'{limits.BALANCE_MIN_DUTY:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
+          f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print(f'Stops on tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
           f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print('Floor, fall restraint attached, 2 m clear, power cutoff within reach, pigpiod active.')
@@ -258,7 +271,7 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd)
+    output = next_output(directory, stamp, kp, kd, min_duty)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:
@@ -275,7 +288,8 @@ def main():
             try:
                 with SMBus(1) as bus:
                     run_balance(MPU6050(bus), stream, bias=bias, body=body, kp=kp, kd=kd,
-                        target_deg=target_deg, tau_s=tau_s, vbat=vbat, max_seconds=args.seconds,
+                        target_deg=target_deg, tau_s=tau_s, vbat=vbat, min_duty=min_duty,
+                        max_seconds=args.seconds,
                         driver_factory=lambda: MDD3AGPIO(wiring, student_present=True,
                                                          ground_balance=True),
                         notify=lambda text: print(text, flush=True), metadata=record)

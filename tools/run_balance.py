@@ -3,7 +3,7 @@
 
 The student runs this beside the robot (AGENTS.md 3-1). Import and --help are
 inert. The loop runs at 30 Hz until one of these stops it, then commands zero:
-  - filtered tilt beyond MOTOR_TEST_MAX_TILT_DEG from the upright reference
+  - filtered tilt beyond BALANCE_STOP_TILT_DEG from the upright target
     (the raw accelerometer angle jumps during wheel acceleration, so it is
     logged but only gated by the driver's MAX_TILT_DEG final cutoff)
   - Ctrl+C
@@ -166,7 +166,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     seconds = limits.BALANCE_MAX_SECONDS if max_seconds is None else finite_number(max_seconds, 'seconds')
     if not 0 < seconds <= limits.BALANCE_MAX_SECONDS:
         raise ValueError('run time exceeds BALANCE_MAX_SECONDS')
-    stop_tilt = limits.MOTOR_TEST_MAX_TILT_DEG
+    stop_tilt = limits.BALANCE_STOP_TILT_DEG
+    if not limits.MOTOR_TEST_START_TILT_DEG < stop_tilt < limits.MAX_TILT_DEG:
+        raise ValueError('balance stop tilt must lie between the start gate and MAX_TILT_DEG')
     start_tilt = limits.MOTOR_TEST_START_TILT_DEG
     fusion = ComplementaryPitch(tau_s, rate_hz)
     record = metadata if metadata is not None else {}
@@ -358,7 +360,7 @@ def main():
     print(f'Duty: 0 while |PD| < Kp*{limits.BALANCE_DEADBAND_DEG:g} deg = '
           f'{kp*limits.BALANCE_DEADBAND_DEG:.4f}, otherwise '
           f'{min_duty:.0%} + |PD|, cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
-    print(f'Stops on filtered tilt beyond +-{limits.MOTOR_TEST_MAX_TILT_DEG:g} deg, Ctrl+C, '
+    print(f'Stops on filtered tilt beyond +-{limits.BALANCE_STOP_TILT_DEG:g} deg, Ctrl+C, '
           f'or {args.seconds:g} s. Duty cap {limits.MOTOR_GROUND_BALANCE_MAX_DUTY:.0%}.')
     print('Floor, fall restraint attached, 2 m clear, power cutoff within reach, pigpiod active.')
     try:

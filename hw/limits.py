@@ -59,6 +59,10 @@ BALANCE_MAX_TARGET_OFFSET_DEG = 2.0
 # the balance loop (--accel-gate). When | |a| - 1 g | exceeds the gate the
 # complementary filter skips the accelerometer correction for that sample.
 BALANCE_MAX_ACCEL_GATE_G = 0.5
+# Student-decided 2026-12-15 12:21: the balance loop stops on filtered tilt beyond
+# +-BALANCE_STOP_TILT_DEG from its target (was MOTOR_TEST_MAX_TILT_DEG = 10).
+# Scouts keep MOTOR_TEST_MAX_TILT_DEG; the driver's raw MAX_TILT_DEG cutoff stays.
+BALANCE_STOP_TILT_DEG = 30.0
 
 
 def clamp(value, low, high, name="command"):

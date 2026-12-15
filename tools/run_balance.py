@@ -17,7 +17,7 @@ stop within one wave window if this process stalls. This is a look-and-see run,
 not a pre-registered experiment; do not cite it as a performance result.
 
 Run from the repository root:
-  python3 -B -m tools.run_balance --kp 0.015 --kd 0.002 --min-duty 0.3
+  python3 -B -m tools.run_balance --kp 0.015 --kd 0.002 --min-duty 0.3 --tau 0.5
 """
 
 import argparse
@@ -62,6 +62,16 @@ def validate_gains(kp, kd):
     return kp, kd
 
 
+MIN_TAU_S = 0.1  # the validated ground PD reference value
+
+
+def validate_tau(value):
+    value = finite_number(value, 'tau_s')
+    if not MIN_TAU_S <= value <= limits.BALANCE_MAX_TAU_S:
+        raise ValueError(f'tau must be in [{MIN_TAU_S}, {limits.BALANCE_MAX_TAU_S}] s, got {value}')
+    return value
+
+
 def validate_min_duty(value):
     value = finite_number(value, 'min_duty')
     if not 0 <= value <= limits.BALANCE_MIN_DUTY:
@@ -96,6 +106,7 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
         raise ValueError('body/gyro bias mismatch')
     kp, kd = validate_gains(kp, kd)
     min_duty = validate_min_duty(min_duty)
+    tau_s = validate_tau(tau_s)
     target_deg = finite_number(target_deg, 'target_deg')
     if finite_number(vbat, 'vbat') <= 0:
         raise ValueError('positive manual pre-run voltage required')
@@ -214,9 +225,9 @@ def run_balance(sensor, stream, *, bias, body, kp, kd, target_deg, tau_s, vbat, 
     return record
 
 
-def next_output(directory, stamp, kp, kd, min_duty):
+def next_output(directory, stamp, kp, kd, min_duty, tau_s):
     for number in range(1, 100):
-        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-min{min_duty:g}-r{number:02d}.csv'
+        path = directory / f'{stamp}-balance-kp{kp:g}-kd{kd:g}-min{min_duty:g}-tau{tau_s:g}-r{number:02d}.csv'
         sidecar = Path(str(path) + '.json')
         if not path.exists() and not sidecar.exists():
             return path
@@ -243,6 +254,8 @@ def main():
                         help=f'duty per deg/s, 0 <= kd <= {limits.BALANCE_MAX_KD}')
     parser.add_argument('--min-duty', type=float, required=True,
                         help=f'minimum moving duty outside the deadband, 0 <= value <= {limits.BALANCE_MIN_DUTY}')
+    parser.add_argument('--tau', type=float, required=True,
+                        help=f'complementary filter time constant [s], {MIN_TAU_S} <= tau <= {limits.BALANCE_MAX_TAU_S}')
     parser.add_argument('--seconds', type=float, default=limits.BALANCE_MAX_SECONDS,
                         help=f'run time, at most {limits.BALANCE_MAX_SECONDS:g} s')
     args = parser.parse_args()
@@ -254,7 +267,8 @@ def main():
         bias = load_gyro_bias(ROOT / 'config/imu_gyro_bias.json')
         body = load_body_pitch(ROOT / 'config/imu_body_pitch_preview.json')
         wiring = load_gpio_config(ROOT / 'config/mdd3a_gpio.json')
-        target_deg, tau_s = reference()
+        target_deg, _ = reference()
+        tau_s = validate_tau(args.tau)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     print(f'Continuous balance: Kp={kp:g} Kd={kd:g} target={target_deg:+.3f} deg tau={tau_s:g} s')
@@ -274,7 +288,7 @@ def main():
     stamp = subprocess.check_output(['date', '+%Y-%m-%d-%H%M'], text=True).strip()
     directory = ROOT / 'logs/balance'
     directory.mkdir(parents=True, exist_ok=True)
-    output = next_output(directory, stamp, kp, kd, min_duty)
+    output = next_output(directory, stamp, kp, kd, min_duty, tau_s)
     sidecar = Path(str(output) + '.json')
     record = dict(started_at=datetime.now().astimezone().isoformat())
     try:

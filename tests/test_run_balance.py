@@ -79,7 +79,7 @@ class RunBalanceTests(unittest.TestCase):
         return sample
 
     def run_loop(self, profile, *, kp=.015, kd=.002, seconds=1.0, stream=None,
-                 min_duty=limits.BALANCE_MIN_DUTY):
+                 min_duty=limits.BALANCE_MIN_DUTY, tau=None):
         clock = Clock()
         pi = FakePi(clock)
         sensor = FakeSensor(pi, self.unit_sample, profile)
@@ -94,7 +94,8 @@ class RunBalanceTests(unittest.TestCase):
 
         stream = stream or io.StringIO()
         record = balance.run_balance(sensor, stream, bias=self.bias, body=self.body, kp=kp, kd=kd,
-            target_deg=self.target, tau_s=self.tau, vbat=11.5, min_duty=min_duty, driver_factory=factory,
+            target_deg=self.target, tau_s=self.tau if tau is None else tau, vbat=11.5,
+            min_duty=min_duty, driver_factory=factory,
             clock=clock, sleep=lambda s: pi.advance_us(int(s*1_000_000)), notify=lambda _: None,
             max_seconds=seconds, countdown_seconds=1)
         return record, pi, drivers
@@ -214,6 +215,28 @@ class RunBalanceTests(unittest.TestCase):
                     driver_factory=lambda: called.append(1), max_seconds=1.)
             with self.assertRaises(ValueError):
                 balance.compensate(.03, 2., value)
+        self.assertEqual(called, [])
+
+    def test_tau_changes_filtered_angle_and_is_logged(self):
+        # Same raw spike, two tau values: the setting must reach the filter (AGENTS.md 4-6).
+        def profile(i):
+            return (self.target+8, 0.) if i == 12 else (self.target+.2, 0.)
+        peaks = {}
+        for tau in (.1, .5):
+            stream = io.StringIO()
+            record, _, _ = self.run_loop(profile, seconds=1.0, stream=stream, tau=tau)
+            self.assertEqual(record['status'], 'stopped_time', record['reason'])
+            self.assertEqual(record['tau_s'], tau)
+            peaks[tau] = max(float(r['rel_deg']) for r in self.rows(stream))
+        self.assertGreater(peaks[.1], 2 * peaks[.5])
+
+    def test_tau_out_of_range_is_rejected_before_devices(self):
+        called = []
+        for tau in (balance.MIN_TAU_S - .01, limits.BALANCE_MAX_TAU_S + .01, float('nan')):
+            with self.assertRaises(ValueError):
+                balance.run_balance(None, io.StringIO(), bias=self.bias, body=self.body, kp=.015, kd=.002,
+                    target_deg=self.target, tau_s=tau, vbat=11.5, min_duty=.3,
+                    driver_factory=lambda: called.append(1), max_seconds=1.)
         self.assertEqual(called, [])
 
     def test_inside_deadband_sends_no_motion(self):

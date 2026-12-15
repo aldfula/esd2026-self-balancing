@@ -37,6 +37,9 @@ BALANCE_MAX_KD = 0.01
 # 2026-12-15: min is now chosen per run (--min-duty); this value is its ceiling.
 BALANCE_MIN_DUTY = 0.50
 BALANCE_DEADBAND_DEG = 0.5
+# Student-approved 2026-12-15 10:12: complementary filter time constant for the
+# balance loop is chosen per run (--tau) in [0.1, BALANCE_MAX_TAU_S] seconds.
+BALANCE_MAX_TAU_S = 1.0
 
 
 def clamp(value, low, high, name="command"):
